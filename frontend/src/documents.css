@@ -1,0 +1,109 @@
+/* Document surfaces share a reading measure, while their command bars span the sheet. */
+.document-compose[open] {
+  width: min(820px, calc(100vw - 32px));
+  height: min(800px, calc(100dvh - 48px));
+  padding: 0;
+  border-radius: var(--zh-radius-md);
+  background: var(--zh-panel);
+}
+.document-compose .links-toolbar,
+.note-detail-dialog .note-reader-toolbar {
+  padding: 6px clamp(12px, 2vw, 24px);
+  min-height: var(--zh-toolbar);
+  background: var(--zh-panel);
+  border-bottom: 1px solid var(--zh-border);
+}
+.document-compose .links-toolbar h2 { flex: 1; font-size: var(--zh-title-group); color: var(--zh-muted); }
+.focus-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--zh-accent); }
+.focus-toggle[aria-pressed=true] { background: var(--zh-selected); }
+.document-compose .capture-form,
+.note-detail-dialog .edit-form {
+  width: min(100%, calc(var(--zh-measure) + 48px));
+  margin: 0 auto;
+  padding: clamp(14px, 2vw, 28px) 24px 10px;
+  gap: 10px;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+.document-compose .capture-note-fields { flex: 1 1 auto; gap: 8px; }
+.document-compose .capture-fields { display: flex; flex-wrap: wrap; gap: 8px; }
+.document-compose .document-title-input,
+.note-detail-dialog .document-title-input {
+  flex: 0 0 100%;
+  width: 100%;
+  padding: 4px 0;
+  min-height: 42px;
+  border: 0;
+  border-radius: 0;
+  color: var(--zh-ink);
+  background: transparent;
+  font: 650 var(--zh-title-doc)/1.28 var(--zh-font);
+  letter-spacing: -.025em;
+}
+.document-title-field > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.document-title-input::placeholder { color: var(--zh-muted); }
+.document-compose .capture-fields > :deep(.capture-category) { flex: 0 1 160px; }
+.document-compose :deep(.capture-templates:not([open])) { border: 0; background: transparent; padding: 0; }
+.document-compose :deep(.capture-templates:not([open]) summary) { color: var(--zh-muted); padding: 3px 0; }
+.document-compose :deep(.capture-templates:not([open]) summary span) { display: none; }
+.document-compose .writing-tools, .edit-body-field .writing-tools {
+  gap: 3px; padding: 5px 0; border-block: 1px solid var(--zh-border);
+}
+.document-compose .writing-tools button, .edit-body-field .writing-tools button {
+  flex: 0 0 auto; min-width: 30px; min-height: 30px; color: var(--zh-muted); background: transparent;
+}
+.writing-tools button:hover:not(:disabled) { background: var(--zh-hover); color: var(--zh-ink); }
+.document-compose .capture-note-fields > :deep(.formatted-editor-frame),
+.note-detail-dialog .edit-body-field, .edit-body-field > :deep(.formatted-editor-frame) { flex: 1 1 auto; min-height: 84px; }
+.document-compose .formatted-editor-frame :deep(.formatted-editor),
+.edit-body-field .formatted-editor-frame :deep(.formatted-editor) {
+  flex: 1 1 auto; height: auto; min-height: 84px; max-height: none;
+  margin: 0; padding: 10px 8px 40px 0; border: 0; border-radius: 0;
+  color: var(--zh-ink); background: var(--zh-panel); caret-color: var(--zh-accent);
+  font: var(--zh-body)/1.75 var(--zh-font);
+}
+.document-compose :deep(.formatted-editor:focus-visible), .edit-body-field :deep(.formatted-editor:focus-visible) {
+  outline: 1px solid var(--zh-accent); outline-offset: -1px;
+}
+:is(.document-compose,.edit-body-field) :deep(.formatted-row) { color: var(--zh-ink); line-height: 1.75; }
+:is(.document-compose,.edit-body-field) :deep(.quote-row) { padding-left: 14px; border-color: var(--zh-accent); color: var(--zh-muted); }
+.document-compose .attachment-editor, .edit-form .attachment-editor { max-height: min(20dvh, 156px); overflow: auto; }
+.document-compose .capture-footer, .note-detail-dialog .edit-actions {
+  align-items: center; flex-wrap: wrap; gap: 6px; background: var(--zh-panel);
+  padding: 8px 0 0; margin: 0; border-top: 1px solid var(--zh-border);
+}
+.document-state { margin-inline-end: auto; color: var(--zh-muted); font-size: var(--zh-meta); }
+.note-detail-dialog .note-reader-main:has(.edit-form) { flex: 1 1 auto; padding: 0; overflow: hidden; }
+.note-detail-dialog .note-reader-main:has(.edit-form) .edit-form { height: 100%; }
+.note-detail-dialog .note-paper { padding-top: clamp(20px, 3vw, 40px); }
+.note-paper .note-paper-header { margin-bottom: 6px; }
+.note-paper .reading-statistics { color: var(--zh-muted); margin: 0 0 24px; font-size: var(--zh-meta); }
+.note-paper .note-detail-meta { line-height: 1.5; }
+.reader-actions-popover .reader-page-navigation { margin-bottom: 4px; }
+.reader-actions-popover .reader-page-navigation button { font-size: var(--zh-meta); padding: 6px 4px; }
+dialog.focus-writing[open] {
+  position: fixed; inset: 0; margin: 0; width: 100vw !important; max-width: 100vw;
+  height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0;
+}
+dialog.note-detail-dialog.focus-writing[open]:has(.edit-form) { max-height: 100dvh; }
+.focus-writing .capture-form, .focus-writing .edit-form { padding-top: clamp(20px, 4vh, 44px); }
+@media (max-width: 900px) {
+  dialog.note-detail-dialog[open], dialog.document-compose[open] {
+    inset: 0; width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
+    margin: 0; border: 0; border-radius: 0; padding: 0;
+  }
+  dialog.note-detail-dialog[open]:has(.edit-form) { max-height: 100dvh; }
+  .note-detail-dialog[open] .note-paper { width: min(100%,var(--zh-measure)); margin-inline: auto; }
+  .note-detail-dialog[open] .note-reader-main { padding-inline: clamp(18px, 4vw, 36px); }
+}
+@media (max-width: 560px) {
+  .document-compose .capture-form, .note-detail-dialog .edit-form { padding: 12px 16px max(10px, env(safe-area-inset-bottom)); }
+  .document-compose .capture-fields { gap: 4px; }
+  .document-compose .document-title-input, .note-detail-dialog .document-title-input { font-size: 26px; }
+  .document-compose .compose-shortcut { display: none; }
+  .document-compose .writing-tools, .edit-body-field .writing-tools { flex-wrap: nowrap; overflow-x: auto; }
+}
+@media (max-height: 550px) {
+  .document-compose .capture-note-fields { overflow-y: auto; }
+  .document-compose .capture-footer, .edit-form .edit-actions { position: sticky; bottom: 0; }
+}

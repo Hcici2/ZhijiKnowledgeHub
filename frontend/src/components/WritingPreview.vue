@@ -1,48 +1,46 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { documentBlocks } from '../documentBlocks'
 
 const props = defineProps<{ text: string }>()
-const lines = computed(() => {
-  let offset = 0
-  let fence = ''
-  return props.text.split('\n').map(raw => {
-    const start = offset
-    offset += raw.length + 1
-    const line = raw.replace(/\r$/, '')
-    const token = /^ {0,3}(~{3,}|\x60{3,})(.*)$/.exec(line)
-    if (fence || token) {
-      if (!fence && token) fence = token[1]!
-      else if (token && token[1]![0] === fence[0] && token[1]!.length >= fence.length && !token[2]!.trim()) fence = ''
-      return { tag: 'p', text: line, marker: '', anchor: undefined }
-    }
-    const heading = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(line)
-    if (heading) return { tag: 'h' + heading[1]!.length, text: heading[2]!.replace(/\s+#+\s*$/, ''), marker: '', anchor: start }
-    const task = /^[-*] +\[([ xX])\] *(.*)$/.exec(line)
-    if (task) return { tag: 'p', text: task[2], marker: task[1] === ' ' ? '☐' : '☑', anchor: undefined }
-    const numbered = /^(\d{1,9}\.) +(.*)$/.exec(line)
-    if (numbered) return { tag: 'p', text: numbered[2], marker: numbered[1], anchor: undefined }
-    if (line.startsWith('> ')) return { tag: 'blockquote', text: line.slice(2), marker: '', anchor: undefined }
-    const bullet = /^[-*] +(.*)$/.exec(line)
-    return { tag: 'p', text: bullet ? bullet[1] : line, marker: bullet ? '•' : '', anchor: undefined }
-  })
-})
+const blocks = computed(() => documentBlocks(props.text))
 </script>
 
 <template>
   <section class="writing-preview" aria-label="笔记正文">
-
-    <component :is="line.tag" v-for="(line, index) in lines" :key="index" :data-heading="line.anchor" :tabindex="line.anchor === undefined ? undefined : -1">
-      <span v-if="line.marker" class="marker">{{ line.marker }}</span>{{ line.text || '\u00a0' }}
-    </component>
+    <template v-for="(block, index) in blocks" :key="index">
+      <component :is="'h' + block.level" v-if="block.kind === 'heading'" :data-heading="block.anchor" tabindex="-1">{{ block.text }}</component>
+      <component :is="block.kind" v-else-if="block.kind === 'ol' || block.kind === 'ul'">
+        <li v-for="(item, i) in block.items" :key="i" :value="item.number" :class="{ task: item.checked !== undefined }">
+          <input v-if="item.checked !== undefined" type="checkbox" :checked="item.checked" disabled aria-label="任务状态" />{{ item.text }}
+        </li>
+      </component>
+      <pre v-else-if="block.kind === 'code'"><code>{{ block.text }}</code></pre>
+      <blockquote v-else-if="block.kind === 'quote'">{{ block.text }}</blockquote>
+      <figure v-else-if="block.kind === 'image'"><img :src="block.src" :alt="block.alt" loading="lazy" referrerpolicy="no-referrer" /></figure>
+      <p v-else-if="block.kind === 'paragraph'">{{ block.text }}</p>
+    </template>
   </section>
 </template>
 
 <style scoped>
-.writing-preview { overflow-wrap: anywhere; white-space: pre-wrap; }
-.writing-preview h1 { font-size: 1.56em; margin: .7em 0 .3em; }
-.writing-preview h2 { font-size: 1.25em; margin: .65em 0 .25em; }
-.writing-preview p { margin: 0; }
-.writing-preview [data-heading] { scroll-margin-top: 110px; }
-.writing-preview blockquote { margin: 0; border-inline-start: 2px solid var(--zh-accent); padding: 4px 10px; color: var(--zh-muted); background: var(--zh-field); }
-.marker { display: inline-block; min-width: 20px; color: var(--zh-muted); }
+.writing-preview { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.writing-preview > * { margin: 0; }
+.writing-preview > * + * { margin-block-start: 1em; }
+.writing-preview :is(p, li, blockquote) { white-space: pre-wrap; }
+.writing-preview [data-heading] { font-weight: 650; line-height: 1.4; scroll-margin-block-start: 18px; }
+.writing-preview > * + [data-heading] { margin-block-start: 1.55em; }
+.writing-preview [data-heading] + * { margin-block-start: .45em; }
+.writing-preview h1 { font-size: 1.6em; }
+.writing-preview h2 { font-size: 1.35em; }
+.writing-preview h3 { font-size: 1.16em; }
+.writing-preview :is(h4,h5,h6) { font-size: 1em; }
+.writing-preview :is(ol,ul) { padding-inline-start: 1.7em; }
+.writing-preview li + li { margin-block-start: .28em; }
+.writing-preview li::marker { color: var(--zh-muted); }
+.task { list-style: none; }
+.task input { margin-inline: -1.4em .4em; accent-color: var(--zh-accent); }
+.writing-preview blockquote { border-inline-start: 3px solid var(--zh-accent); background: var(--zh-field); color: var(--zh-muted); padding: .55em 1em; }
+.writing-preview pre { padding: 1em; border-radius: var(--zh-radius-sm); background: var(--zh-field); overflow: auto; white-space: pre; font: .9em/1.6 Consolas, monospace; }
+.writing-preview figure img { display: block; max-inline-size: 100%; height: auto; border-radius: var(--zh-radius-sm); }
 </style>
