@@ -1876,6 +1876,9 @@ function resetReadingPreferences() { readingPreferences.value = { size: 16, spac
 const templateEditing = ref(false)
 const templateBusy = ref(false)
 const templatePicker = ref<InstanceType<typeof CaptureTemplates> | null>(null)
+const writingFocus = ref<'capture' | 'edit' | null>(null)
+const editLength = computed(() => Array.from(editContent.value).length)
+const editDirty = computed(() => editingId.value !== null && JSON.stringify(editDraftFields()) !== editDraftBase.value)
 const captureLength = computed(() => Array.from(message.value).length)
 function currentCapture(): CaptureDraft {
   return { title: captureTitle.value, category: captureCategory.value, content: message.value }
@@ -1919,6 +1922,7 @@ async function templateFromRecord(record: KnowledgeRecord) {
 
 async function openCapture() {
   if (loggingOut.value) return
+  writingFocus.value = null
   restoreCaptureDraft()
   if (captureDateMenu.value) captureDateMenu.value.open = false
   captureError.value = ''
@@ -2070,6 +2074,7 @@ function startEdit(record: KnowledgeRecord, recover = true) {
 
 // 取消编辑
 function cancelEdit() {
+  if (writingFocus.value === 'edit') writingFocus.value = null
   persistEditDraft()
   editingId.value = null
   editDraftBase.value = ''
@@ -2332,7 +2337,7 @@ const linkDialog = ref<HTMLDialogElement | null>(null)
 const readerHost = ref<HTMLElement | null>(null)
 const detailOpen = ref(false)
 const wideScreen = ref(false)
-const splitReader = computed(() => wideScreen.value && detailOpen.value && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
+const splitReader = computed(() => wideScreen.value && detailOpen.value && writingFocus.value !== 'edit' && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
 const coreSplit = computed(() => wideScreen.value && !calendarVisible.value &&
   ['library', 'inbox', 'pinned'].includes(activeView.value))
 
@@ -4147,10 +4152,11 @@ onUnmounted(() => {
         </aside>
         </div>
       </div>
-      <dialog ref="captureDialog" class="links-dialog compose-dialog" :style="captureWindowWidth ? { width: 'min(' + captureWindowWidth + 'px, calc(100% - 24px))' } : undefined" aria-labelledby="compose-heading" @cancel="preventClosingCapture"
+      <dialog ref="captureDialog" class="links-dialog compose-dialog document-compose" :class="{ 'focus-writing': writingFocus === 'capture' }" @close="writingFocus = null" :style="captureWindowWidth ? { width: 'min(' + captureWindowWidth + 'px, calc(100% - 24px))' } : undefined" aria-labelledby="compose-heading" @cancel="preventClosingCapture"
         @pointerdown="trackBackdropPress" @click="dismissBackdrop($event, 'capture')">
         <div class="links-toolbar">
           <h2 id="compose-heading">{{ templateEditing ? '模板编辑' : '新建笔记' }}</h2>
+          <button v-if="!templateEditing" type="button" class="note-toolbar-text focus-toggle" :aria-pressed="writingFocus === 'capture'" @click="writingFocus = writingFocus === 'capture' ? null : 'capture'"><AppIcon name="focus" :size="16" />{{ writingFocus === 'capture' ? '退出专注' : '专注写作' }}</button>
           <form method="dialog">
             <button class="note-icon-button note-close" aria-label="关闭新建笔记" title="关闭" :disabled="captureBusy || templateBusy"><AppIcon name="close" /></button>
           </form>
@@ -4163,7 +4169,7 @@ onUnmounted(() => {
               <button v-if="templateUndo" type="button" class="note-toolbar-text" :disabled="captureBusy" @click="undoCaptureTemplate">{{ templateUndo.appliedDate ? '撤销带入' : '撤销模板' }}</button>
             </div>
             <div class="capture-fields">
-              <input v-model="captureTitle" class="category-filter" aria-label="记录标题"
+              <input v-model="captureTitle" class="category-filter document-title-input" aria-label="记录标题"
                 maxlength="200" placeholder="标题（选填）" :disabled="captureBusy" />
               <CategoryPicker v-model="captureCategory" class="capture-category" :categories="categories"
                 label="记录分类" :disabled="captureBusy" />
@@ -4212,7 +4218,7 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </details>
-                <span class="compose-word-count">{{ captureLength }} 字符<span class="compose-shortcut"> · Ctrl + Enter 保存</span></span>
+                <span class="compose-word-count">{{ captureLength }} 字符<span v-if="hasCaptureDraft"> · 未保存</span><span class="compose-shortcut"> · Ctrl + Enter 保存</span></span>
                 <span v-if="restoredCaptureDraft" class="compose-word-count" role="status">已恢复草稿</span>
               </div>
               <button v-if="hasCaptureDraft" type="button" class="note-toolbar-text" :disabled="captureBusy" @click="discardCaptureDraft">放弃草稿</button>
@@ -4332,7 +4338,7 @@ onUnmounted(() => {
           </template>
         </template>
       </dialog>
-      <dialog ref="linkDialog" class="links-dialog note-detail-dialog" :style="editingId !== null && editWindowWidth ? { width: 'min(' + editWindowWidth + 'px, calc(100% - 24px))' } : undefined" aria-labelledby="links-heading" @close="handleNoteDialogClosed" @cancel="dismissNoteDialogOnEscape"
+      <dialog ref="linkDialog" class="links-dialog note-detail-dialog" :class="{ 'focus-writing': writingFocus === 'edit' }" :style="editingId !== null && editWindowWidth ? { width: 'min(' + editWindowWidth + 'px, calc(100% - 24px))' } : undefined" aria-labelledby="links-heading" @close="handleNoteDialogClosed" @cancel="dismissNoteDialogOnEscape"
         @pointerdown="trackBackdropPress" @click="dismissBackdrop($event, 'note')">
         <Teleport :to="readerHost" :disabled="!splitReader || !readerHost">
         <div class="note-reader-toolbar">
@@ -4341,13 +4347,16 @@ onUnmounted(() => {
           <h2 id="links-heading">{{ editingId === null ? '笔记详情' : '编辑笔记' }}</h2>
           <div v-if="linkedRecord && editingId === null" class="note-reader-tools">
             <button type="button" class="note-icon-button" aria-label="查找正文" title="查找正文" :aria-expanded="readerFindOpen" @click="showReaderFind"><AppIcon name="search" :size="18" /></button>
-            <button v-if="compactReaderToolbar" ref="readerActionsTrigger" type="button" class="note-icon-button"
+            <button ref="readerActionsTrigger" type="button" class="note-icon-button"
               aria-label="更多笔记操作" title="更多笔记操作" popovertarget="reader-secondary-actions"><AppIcon name="more" :size="18" /></button>
-            <div id="reader-secondary-actions" ref="readerActions" :class="compactReaderToolbar ? 'reader-actions-popover' : 'reader-secondary-actions'"
-              :popover="compactReaderToolbar ? 'auto' : undefined" :role="compactReaderToolbar ? 'group' : undefined"
-              :aria-label="compactReaderToolbar ? '更多笔记操作' : undefined" @toggle="resetReaderActionSections">
+            <div id="reader-secondary-actions" ref="readerActions" class="reader-actions-popover" popover="auto" role="group" aria-label="更多笔记操作" @toggle="resetReaderActionSections">
+<nav v-if="editingId === null && readerListIndex >= 0 && records.length > 1 && !batchMoveIsActive" class="reader-page-navigation" aria-label="浏览本页笔记">
+            <button type="button" class="note-toolbar-text" :aria-disabled="linkLoading || readerListIndex === 0" @click="browseAdjacentNote(-1)">‹ 上一条</button>
+            <span role="status">本页 {{ readerListIndex + 1 }} / {{ records.length }}</span>
+            <button type="button" class="note-toolbar-text" :aria-disabled="linkLoading || readerListIndex === records.length - 1" @click="browseAdjacentNote(1)">下一条 ›</button>
+          </nav>
             <details class="note-share-menu record-more" @keydown.esc.stop.prevent="closeMoreMenu">
-              <summary class="note-icon-button" aria-label="复制与下载" title="复制与下载"><AppIcon name="download" :size="18" /><span v-if="compactReaderToolbar">复制与下载</span></summary>
+              <summary class="note-icon-button" aria-label="复制与下载" title="复制与下载"><AppIcon name="download" :size="18" /><span>复制与下载</span></summary>
               <div class="record-more-actions">
                 <button type="button" @click="shareNote(linkedRecord, 'plain', $event); closeReaderActions()">复制纯文本</button>
                 <button type="button" @click="shareNote(linkedRecord, 'markdown', $event); closeReaderActions()">下载 Markdown</button>
@@ -4355,7 +4364,7 @@ onUnmounted(() => {
               </div>
             </details>
             <details class="reading-menu" @keydown.esc.stop.prevent="closeMoreMenu">
-              <summary class="note-icon-button" aria-label="阅读设置" title="阅读设置">Aa<span v-if="compactReaderToolbar">阅读设置</span></summary>
+              <summary class="note-icon-button" aria-label="阅读设置" title="阅读设置">Aa<span>阅读设置</span></summary>
               <div class="reading-options">
                 <strong>阅读设置</strong>
                 <nav v-if="readerOutline.length" class="reader-outline" aria-label="笔记目录">
@@ -4371,13 +4380,14 @@ onUnmounted(() => {
               </div>
             </details>
             <button type="button" class="note-icon-button" aria-label="复制原文" title="复制原文"
-              @click="copyRecordText(linkedRecord); closeReaderActions()"><AppIcon name="copy" :size="18" /><span v-if="compactReaderToolbar">复制原文</span></button>
+              @click="copyRecordText(linkedRecord); closeReaderActions()"><AppIcon name="copy" :size="18" /><span>复制原文</span></button>
             <button v-if="!linkedRecord.deletedAt" type="button" class="note-icon-button" aria-label="历史版本" title="历史版本"
-              @click="closeReaderActions(); openHistory(linkedRecord)"><AppIcon name="recent" :size="18" /><span v-if="compactReaderToolbar">历史版本</span></button>
+              @click="closeReaderActions(); openHistory(linkedRecord)"><AppIcon name="recent" :size="18" /><span>历史版本</span></button>
             </div>
             <button v-if="!linkedRecord.deletedAt" type="button" class="note-toolbar-text note-edit-action"
               @click="startEdit(linkedRecord)">编辑</button>
           </div>
+          <button v-if="editingId !== null" type="button" class="note-toolbar-text focus-toggle" :aria-pressed="writingFocus === 'edit'" @click="writingFocus = writingFocus === 'edit' ? null : 'edit'"><AppIcon name="focus" :size="16" />{{ writingFocus === 'edit' ? '退出专注' : '专注写作' }}</button>
           <button type="button" class="note-icon-button note-close" aria-label="关闭笔记详情" title="关闭"
             :disabled="isSavingEdit" @click="dismissReader()"><AppIcon name="close" /></button>
         </div>
@@ -4385,11 +4395,7 @@ onUnmounted(() => {
         <p v-if="linkError" class="search-error" role="alert">{{ linkError }}</p>
         <div v-if="linkedRecord" class="note-reader-main">
           <p v-if="readerOutsideCurrentPage" class="reader-context-status" role="status">这篇笔记不在当前列表页，仍可继续阅读。</p>
-          <nav v-if="editingId === null && readerListIndex >= 0 && records.length > 1 && !batchMoveIsActive" class="reader-page-navigation" aria-label="浏览本页笔记">
-            <button type="button" class="note-toolbar-text" :aria-disabled="linkLoading || readerListIndex === 0" @click="browseAdjacentNote(-1)">‹ 上一条</button>
-            <span role="status">本页 {{ readerListIndex + 1 }} / {{ records.length }}</span>
-            <button type="button" class="note-toolbar-text" :aria-disabled="linkLoading || readerListIndex === records.length - 1" @click="browseAdjacentNote(1)">下一条 ›</button>
-          </nav>
+
           <div v-if="editingId === linkedRecord.id" class="edit-form">
 
             <div v-if="suggestion" class="suggestion-panel">
@@ -4410,14 +4416,13 @@ onUnmounted(() => {
                 suggestion.tags.every(tag => editTags.includes(tag))">没有待采纳的建议。</p>
             </div>
 
-            <div class="edit-field">
+            <div class="edit-field document-title-field">
               <label :for="'title-' + linkedRecord.id">标题</label>
-              <input :id="'title-' + linkedRecord.id" v-model="editTitle" class="record-title-input"
+              <input :id="'title-' + linkedRecord.id" v-model="editTitle" class="record-title-input document-title-input"
                 maxlength="200" placeholder="留空时从正文显示标题" />
             </div>
 
             <div class="edit-field edit-body-field">
-              <span>正文</span>
             <div class="writing-tools" role="group" aria-label="正文格式">
               <button v-for="tool in writingTools" :key="tool.label" type="button" class="note-toolbar-text"
                 :disabled="isSavingEdit" :aria-label="tool.label" :title="tool.label" @pointerdown.prevent @click="insertWritingTool('edit', tool)"><AppIcon :name="tool.icon" :size="18" /></button>
@@ -4479,11 +4484,12 @@ onUnmounted(() => {
                 </li>
               </ul>
             </div>
-            <p v-if="editError" class="edit-error">
+            <p v-if="editError" class="edit-error" role="alert">
               {{ editError }}
             </p>
 
             <div class="edit-actions">
+              <span class="document-state">{{ editLength }} 字符 · {{ isSavingEdit ? '保存中' : editDirty ? '未保存' : '已保存' }}</span>
               <span v-if="restoredEditDraft" class="section-description" role="status">已恢复编辑草稿</span>
               <button type="button" class="note-toolbar-text" :disabled="isSavingEdit" @click="discardEditDraft(linkedRecord)">放弃草稿</button>
               <button
@@ -7473,3 +7479,5 @@ dialog.note-detail-dialog[open]:has(.edit-form) { max-height: calc(100dvh - 24px
 </style>
 
 <style scoped src="./workspace.css"></style>
+
+<style scoped src="./documents.css"></style>
