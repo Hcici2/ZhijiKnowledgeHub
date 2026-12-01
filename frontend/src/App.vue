@@ -3896,7 +3896,7 @@ onUnmounted(() => {
                 label="笔记日期范围" @apply="applyDates" @preset="filterDatePreset" />
               <button type="button" class="search-clear advanced-filters-toggle" :aria-expanded="datesOpen" aria-controls="advanced-library-filters" aria-label="高级筛选" title="高级筛选" @click="datesOpen = !datesOpen"><AppIcon v-if="coreSplit" name="filter" :size="16" /><span v-else>高级筛选</span></button>
 
-              <button v-if="['library', 'inbox'].includes(activeView) && (recordCount || batchMoveIsActive)" type="button" class="query-icon" :aria-pressed="batchMoveIsActive" :aria-label="batchMoveIsActive ? '退出批量管理' : '批量管理'" :title="batchMoveIsActive ? '退出批量管理' : '批量管理'" :disabled="batchMoveBusy" @click="toggleBatchMove"><AppIcon name="tasks" :size="16" /></button>
+              <button v-if="['library', 'inbox'].includes(activeView) && (recordCount || batchMoveIsActive)" type="button" class="query-icon" :aria-pressed="batchMoveIsActive" :aria-label="batchMoveIsActive ? '退出批量管理' : '批量管理'" :title="batchMoveIsActive ? '退出批量管理' : '批量管理'" :disabled="batchMoveBusy || batchBusy" :aria-busy="batchMoveBusy || batchBusy" @click="toggleBatchMove"><AppIcon name="tasks" :size="16" /></button>
             </div>
           <div v-if="activeLibraryFilters.length" class="active-library-filters" aria-label="当前筛选">
             <span>当前筛选</span>
@@ -6780,7 +6780,7 @@ textarea::placeholder {
   flex-wrap: wrap;
 }
 
-.note-workspace.is-split .search-input-wrap {
+.note-workspace.is-split .search-toolbar .search-input-wrap {
   order: -1;
   flex-basis: 100%;
 }
