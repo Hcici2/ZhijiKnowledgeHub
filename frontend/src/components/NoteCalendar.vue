@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 
+import { adjacentMonthDays } from '../calendarEdges'
+
 const props = defineProps<{
   selectedDay: string
   today: string
@@ -44,6 +46,8 @@ function calendarDate(value: number, monthIndex: number, day: number) {
 
 const offset = computed(() => (calendarDate(year.value, month.value - 1, 1).getDay() + 6) % 7)
 const lastDay = computed(() => calendarDate(year.value, month.value, 0).getDate())
+const workspaceMonth = computed(() => !props.rangePicker && !props.itemLabel)
+const edges = computed(() => adjacentMonthDays(year.value, month.value, offset.value, lastDay.value))
 const cells = computed(() => Array.from({ length: lastDay.value }, (_, index) => {
   const day = index + 1
   return { day, key: props.selectedDay.slice(0, 7) + '-' + String(day).padStart(2, '0') }
@@ -66,13 +70,14 @@ function moveMonth(delta: number) {
 async function moveDayFocus(event: KeyboardEvent, day: string) {
   const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
   const offset = offsets[event.key]
-  if (!props.rangePicker || !offset) return
+  if ((!props.rangePicker && !workspaceMonth.value) || !offset) return
   event.preventDefault()
   const grid = (event.currentTarget as HTMLElement).parentElement
   const date = calendarDate(year.value, month.value - 1, Number(day.slice(-2)) + offset)
   if (date.getFullYear() < minYear || date.getFullYear() > maxYear) return
   const key = [String(date.getFullYear()).padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-')
-  emit('navigate', key)
+  if (props.rangePicker) emit('navigate', key)
+  else emit('select', key)
   await nextTick()
   grid?.querySelector<HTMLButtonElement>(`[data-day="${key}"]`)?.focus({ preventScroll: true })
 }
@@ -110,7 +115,7 @@ function jumpToMonth(selectedMonth: number) {
 </script>
 
 <template>
-  <section class="calendar" :aria-label="(itemLabel || '笔记') + '月历'">
+  <section class="calendar" :class="{ 'workspace-month': workspaceMonth }" :aria-label="(itemLabel || '笔记') + '月历'">
     <div class="calendar-toolbar">
       <div class="calendar-navigation">
         <button type="button" aria-label="上个月" title="上个月" @click="moveMonth(-1)">‹</button>
@@ -139,9 +144,10 @@ function jumpToMonth(selectedMonth: number) {
     </div>
     <div class="calendar-grid">
       <span v-for="day in weekdays" :key="day" class="calendar-weekday">{{ day }}</span>
-      <span v-for="space in offset" :key="'space-' + space" aria-hidden="true"></span>
+      <template v-if="workspaceMonth"><span v-for="day in edges.before" :key="'prev-' + day" class="outside-month" aria-hidden="true">{{ day }}</span></template>
+      <template v-else><span v-for="space in offset" :key="'space-' + space" aria-hidden="true"></span></template>
       <button v-for="cell in cells" :key="cell.key" type="button" class="calendar-day"
-        :data-day="cell.key" :tabindex="rangePicker && cell.key !== selectedDay ? -1 : 0"
+        :data-day="cell.key" :aria-current="cell.key === today ? 'date' : undefined" :tabindex="(rangePicker || workspaceMonth) && cell.key !== selectedDay ? -1 : 0"
         :class="{ 'calendar-selected': rangePicker ? cell.key === rangeStart || cell.key === rangeEnd : cell.key === selectedDay,
           'in-range': rangePicker && rangeStart && rangeEnd && cell.key > rangeStart && cell.key < rangeEnd, 'is-today': cell.key === today }"
         :aria-pressed="rangePicker ? cell.key === rangeStart || cell.key === rangeEnd : cell.key === selectedDay"
@@ -151,6 +157,7 @@ function jumpToMonth(selectedMonth: number) {
         <span>{{ cell.day }}</span>
         <small v-if="counts[cell.key]">{{ counts[cell.key] }} 条</small>
       </button>
+      <template v-if="workspaceMonth"><span v-for="day in edges.after" :key="'next-' + day" class="outside-month" aria-hidden="true">{{ day }}</span></template>
     </div>
     <p v-if="error" class="calendar-total" role="alert">无法读取本月{{ itemLabel || '笔记' }}数。</p>
     <p v-else-if="!rangePicker" class="calendar-total" role="status">{{ counting ? '正在统计…' : '本月 ' + total + ' 条' + (itemLabel || '笔记') }}</p>
