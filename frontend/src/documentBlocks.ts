@@ -2,7 +2,7 @@ type ListItem = { text: string; number?: number; checked?: boolean }
 type Block =
   | { kind: 'paragraph' | 'quote' | 'code'; text: string }
   | { kind: 'heading'; level: number; anchor: number; text: string }
-  | { kind: 'image'; src: string; alt: string }
+  | { kind: 'image'; src: string; alt: string; external: boolean }
   | { kind: 'ol' | 'ul'; items: ListItem[] }
 
 function imageSource(value: string) {
@@ -55,7 +55,7 @@ export function documentBlocks(source: string): Block[] {
     }
     const image = /^!\[([^\]]*)\]\((\S+)\)$/.exec(line.trim())
     const src = image && imageSource(image[2]!)
-    if (image && src) { blocks.push({kind:'image', src, alt:image[1]!}); continue }
+    if (image && src) { blocks.push({kind:'image', src, alt:image[1]!, external:!src.startsWith('/api/attachments/')}); continue }
     const quote = /^ {0,3}> ?(.*)$/.exec(line)
     const kind = quote ? 'quote' : 'paragraph'
     const text = quote ? quote[1]! : line

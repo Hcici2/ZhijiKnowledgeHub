@@ -55,10 +55,10 @@
 .writing-tools button:hover:not(:disabled) { background: var(--zh-hover); color: var(--zh-ink); }
 .document-compose .capture-note-fields > :deep(.formatted-editor-frame),
 .note-detail-dialog .edit-body-field, .edit-body-field > :deep(.formatted-editor-frame) { flex: 1 1 auto; min-height: 84px; }
-.document-compose .formatted-editor-frame :deep(.formatted-editor),
-.edit-body-field .formatted-editor-frame :deep(.formatted-editor) {
-  flex: 1 1 auto; height: auto; min-height: 84px; max-height: none;
-  margin: 0; padding: 10px 8px 40px 0; border: 0; border-radius: 0;
+.document-compose :deep(.formatted-editor-frame .formatted-editor),
+.edit-body-field :deep(.formatted-editor-frame .formatted-editor) {
+  flex: 1 1 0; height: auto; min-height: 84px; max-height: none;
+  margin: 0; padding: 10px 0 40px; scrollbar-gutter: auto; border: 0; border-radius: 0;
   color: var(--zh-ink); background: var(--zh-panel); caret-color: var(--zh-accent);
   font: var(--zh-body)/1.75 var(--zh-font);
 }
@@ -107,3 +107,10 @@ dialog.note-detail-dialog.focus-writing[open]:has(.edit-form) { max-height: 100d
   .document-compose .capture-note-fields { overflow-y: auto; }
   .document-compose .capture-footer, .edit-form .edit-actions { position: sticky; bottom: 0; }
 }
+
+.document-compose .capture-footer .submit-button:not(:disabled),
+.note-detail-dialog .edit-actions .save-button:not(:disabled) {
+  background: var(--zh-accent); color: white; border-color: var(--zh-accent);
+}
+.document-compose .capture-footer .submit-button:hover:not(:disabled),
+.note-detail-dialog .edit-actions .save-button:hover:not(:disabled) { background: var(--zh-accent-hover); }

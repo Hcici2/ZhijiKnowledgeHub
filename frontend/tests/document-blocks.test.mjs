@@ -21,3 +21,15 @@ test('allows attachment images and treats unsupported image URLs as text', () =>
     assert.deepEqual(documentBlocks(line),[{kind:'paragraph',text:line}])
   }
 })
+
+test('requires consent for remote images and preserves malformed or unsafe references', () => {
+  for (const protocol of ['http','https']) {
+    const src = protocol + '://images.example/photo.png'
+    assert.deepEqual(documentBlocks('![照片](' + src + ')'), [{kind:'image', src, alt:'照片', external:true}])
+  }
+  assert.equal(documentBlocks('![图](/api/attachments/abc/file)')[0].external,false)
+  for (const src of ['//tracker.example/x','data:text/html,hello','https://user:pw@example.org/a']) {
+    const text = '![图](' + src + ')'
+    assert.deepEqual(documentBlocks(text), [{kind:'paragraph',text}])
+  }
+})

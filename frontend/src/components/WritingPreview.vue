@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { documentBlocks } from '../documentBlocks'
 
 const props = defineProps<{ text: string }>()
 const blocks = computed(() => documentBlocks(props.text))
+const allowed = ref(new Set<string>())
+const failed = ref(new Set<string>())
+watch(() => props.text, () => { allowed.value.clear(); failed.value.clear() })
+function imageHost(src: string) { return new URL(src).host }
+function loadImage(src: string) {
+  failed.value.delete(src)
+  allowed.value.add(src)
+}
 </script>
 
 <template>
@@ -17,7 +25,11 @@ const blocks = computed(() => documentBlocks(props.text))
       </component>
       <pre v-else-if="block.kind === 'code'"><code>{{ block.text }}</code></pre>
       <blockquote v-else-if="block.kind === 'quote'">{{ block.text }}</blockquote>
-      <figure v-else-if="block.kind === 'image'"><img :src="block.src" :alt="block.alt" loading="lazy" referrerpolicy="no-referrer" /></figure>
+      <figure v-else-if="block.kind === 'image'">
+        <button v-if="failed.has(block.src)" type="button" @click="loadImage(block.src)">图片加载失败 · 重试{{ block.alt ? '：' + block.alt : '' }}</button>
+        <button v-else-if="block.external && !allowed.has(block.src)" type="button" @click="loadImage(block.src)">加载外部图片 · {{ imageHost(block.src) }}</button>
+        <img v-else :src="block.src" :alt="block.alt" loading="lazy" referrerpolicy="no-referrer" @error="failed.add(block.src)" />
+      </figure>
       <p v-else-if="block.kind === 'paragraph'">{{ block.text }}</p>
     </template>
   </section>
@@ -43,4 +55,5 @@ const blocks = computed(() => documentBlocks(props.text))
 .writing-preview blockquote { border-inline-start: 3px solid var(--zh-accent); background: var(--zh-field); color: var(--zh-muted); padding: .55em 1em; }
 .writing-preview pre { padding: 1em; border-radius: var(--zh-radius-sm); background: var(--zh-field); overflow: auto; white-space: pre; font: .9em/1.6 Consolas, monospace; }
 .writing-preview figure img { display: block; max-inline-size: 100%; height: auto; border-radius: var(--zh-radius-sm); }
+.writing-preview figure button { padding: 7px 12px; color: var(--zh-accent); background: var(--zh-field); border: 1px solid var(--zh-border); border-radius: var(--zh-radius-sm); overflow-wrap: anywhere; }
 </style>
