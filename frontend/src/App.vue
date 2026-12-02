@@ -125,6 +125,8 @@ const authState = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('load
 const password = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
+const settingsGroups = ['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全']
+const settingsGroup = ref('数据概览')
 const changingPassword = ref(false)
 const authBusy = ref(false)
 const loggingOut = ref(false)
@@ -3442,6 +3444,13 @@ onUnmounted(() => {
         <span>{{ view.label }}</span>
       </button>
       </template>
+      <button class="rail-account" type="button" popovertarget="rail-account-menu" aria-label="账户菜单">账户</button>
+      <div id="rail-account-menu" class="rail-account-menu" popover @click="($event.currentTarget as HTMLElement).hidePopover()">
+          <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
+            {{ changingPassword ? '取消修改' : '修改密码' }}
+          </button>
+          <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">退出登录</button>
+      </div>
     </aside>
 
     <!-- 右侧主工作区 -->
@@ -3457,10 +3466,12 @@ onUnmounted(() => {
         <div class="topbar-right">
           <div id="workspace-primary-actions" />
           <span v-if="isDevelopmentPreview" class="preview-label">开发预览</span>
-          <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
+          <div class="desktop-account-actions">
+            <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
             {{ changingPassword ? '取消修改' : '修改密码' }}
           </button>
           <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">退出登录</button>
+          </div>
         </div>
       </header>
 
@@ -3481,12 +3492,11 @@ onUnmounted(() => {
         <section v-if="activeView === 'settings'" class="recent-card settings-page">
           <h1>设置</h1>
           <nav class="settings-section-nav" aria-label="设置分类">
-            <a href="#settings-overview">概览</a><a href="#settings-categories">分类与显示</a>
-            <a href="#settings-import">导入</a><a href="#settings-storage">附件存储</a>
-            <a href="#settings-backup">备份</a><a href="#settings-trash">回收站</a>
-          </nav>
+            <button v-for="label in settingsGroups" :key="label" type="button" :aria-current="settingsGroup === label ? 'page' : undefined" @click="settingsGroup = label">{{ label }}</button>
+          </nav><div class="settings-panel">
 
-          <section id="settings-overview" class="settings-section">
+
+          <section id="settings-overview" class="settings-section" v-show="settingsGroup === '数据概览'">
             <h2>数据概览</h2>
             <dl v-if="settingsOverview" class="settings-counts">
               <div><dt>知识库记录</dt><dd>{{ settingsOverview.active }}</dd></div>
@@ -3497,7 +3507,7 @@ onUnmounted(() => {
             <p v-if="settingsOverviewError" class="search-error" role="alert">无法读取数据概览。</p>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" v-show="settingsGroup === '知识分类'">
             <h2 id="settings-categories">分类管理</h2>
             <form class="settings-fields" @submit.prevent="saveCategorySetting">
               <select v-model="renameFrom" class="category-filter" aria-label="分类操作" :disabled="categorySettingsBusy">
@@ -3514,8 +3524,10 @@ onUnmounted(() => {
             <p v-if="categorySettingsError" class="search-error" role="alert">{{ categorySettingsError }}</p>
           </section>
 
-          <section class="settings-section">
-            <h2>列表显示</h2>
+          <section class="settings-section" v-show="settingsGroup === '显示与阅读'">
+            <h2>显示与阅读</h2>
+            <label class="settings-fields">正文字号<select class="category-filter" v-model.number="readingPreferences.size"><option v-for="size in [14,16,18,20]" :value="size" :key="size">{{ size }} px</option></select></label>
+            <label class="settings-fields"><input type="checkbox" v-model="readingPreferences.spacious" />宽松行距</label>
             <label class="settings-fields">
               列表密度
               <select v-model="listDensity" class="category-filter" @change="saveDensity">
@@ -3525,7 +3537,8 @@ onUnmounted(() => {
             </label>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" v-show="settingsGroup === '导入与导出'">
+            <button type="button" class="search-clear" @click="openView('library')">前往知识库导出笔记</button>
             <h2 id="settings-import">导入笔记</h2>
             <p class="section-description">支持 UTF-8 的 Markdown（.md）和纯文本（.txt）。每个文件导入为一条笔记，一次最多 30 个。</p>
             <div class="settings-fields import-fields">
@@ -3555,7 +3568,7 @@ onUnmounted(() => {
             <p v-if="importError" class="search-error" role="alert">{{ importError }}</p>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" v-show="settingsGroup === '附件存储'">
             <h2 id="settings-storage">附件存储</h2>
             <p class="section-description">当前目录：{{ attachmentStorageLabel }}</p>
             <button v-if="!attachmentStoragePath && !attachmentStorageLoading && attachmentStorageStatus" type="button" class="search-clear" @click="loadAttachmentStorage">重新读取</button>
@@ -3585,7 +3598,7 @@ onUnmounted(() => {
             <p v-if="attachmentStorageStatus" class="search-result-tip" role="status">{{ attachmentStorageStatus }}</p>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" v-show="settingsGroup === '本地备份'">
             <h2 id="settings-backup">本地备份</h2>
             <p class="section-description">下载含笔记、待办、每日回顾、历史版本和关联的 SQLite 数据库副本。</p>
             <button type="button" class="search-clear" :disabled="backupBusy" @click="downloadDatabaseBackup">
@@ -3596,7 +3609,7 @@ onUnmounted(() => {
             <p v-if="backupError" class="search-error" role="alert">{{ backupError }}</p>
           </section>
 
-          <section class="settings-section">
+          <section class="settings-section" v-show="settingsGroup === '回收站策略'">
             <h2 id="settings-trash">回收站</h2>
           <div class="trash-policy">
             <label>
@@ -3609,6 +3622,9 @@ onUnmounted(() => {
             <p v-if="trashPolicyError" class="search-error" role="alert">{{ trashPolicyError }}</p>
           </div>
           </section>
+          <section class="settings-section" v-show="settingsGroup === '账户与安全'">
+            <h2>账户与安全</h2><button type="button" class="search-clear" @click="resetAuthForm(); changingPassword = !changingPassword">{{ changingPassword ? '取消修改密码' : '更改登录密码' }}</button>
+          </section></div>
         </section>
 
         <!-- 最近记录 -->
@@ -3918,7 +3934,7 @@ onUnmounted(() => {
               </select>
               <DateRangePicker v-if="!calendarVisible" :from="appliedDateFrom" :to="appliedDateTo"
                 label="笔记日期范围" @apply="applyDates" @preset="filterDatePreset" />
-              <button type="button" class="search-clear advanced-filters-toggle" :aria-expanded="datesOpen" aria-controls="advanced-library-filters" aria-label="高级筛选" title="高级筛选" @click="datesOpen = !datesOpen"><AppIcon v-if="coreSplit" name="filter" :size="16" /><span v-else>高级筛选</span></button>
+              <button type="button" class="search-clear advanced-filters-toggle" :aria-expanded="datesOpen" aria-controls="advanced-library-filters" aria-label="高级筛选" title="高级筛选" @click="datesOpen = !datesOpen"><AppIcon name="filter" :size="16" /><span v-if="!coreSplit">高级筛选</span></button>
 
               <button v-if="['library', 'inbox'].includes(activeView) && (recordCount || batchMoveIsActive)" type="button" class="query-icon" :aria-pressed="batchMoveIsActive" :aria-label="batchMoveIsActive ? '退出批量管理' : '批量管理'" :title="batchMoveIsActive ? '退出批量管理' : '批量管理'" :disabled="batchMoveBusy || batchBusy" :aria-busy="batchMoveBusy || batchBusy" @click="toggleBatchMove"><AppIcon name="tasks" :size="16" /></button>
             </div>
@@ -7168,7 +7184,7 @@ textarea::placeholder {
 .compose-dialog .capture-note-fields > textarea { margin-top: 16px; }
 .compose-dialog .capture-footer { gap: 12px; align-items: center; flex-wrap: wrap; }
 .compose-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
-.compose-word-count { font-size: 11px; color: #8a8275; }
+.compose-word-count { font-size: var(--zh-meta); color: var(--zh-muted); }
 .capture-date-menu { position: relative; }
 .capture-date-menu > summary { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 9px; border-radius: 8px; background: #f5f2eb; color: #78664b; font-size: 12px; cursor: pointer; list-style: none; }
 .capture-date-menu > summary::-webkit-details-marker { display: none; }
@@ -7421,14 +7437,17 @@ dialog.note-detail-dialog[open]:has(.edit-form) { max-height: calc(100dvh - 24px
   pointer-events: none;
 }
 .reader-context-status { padding: 8px 12px; background: var(--note-field); color: var(--note-muted); border-radius: 8px; }
-.settings-section-nav { display: flex; flex-wrap: wrap; gap: var(--zh-gap-sm); }
-.settings-section-nav a {
-  padding: 6px 10px;
-  color: var(--zh-accent);
-  background: var(--zh-field);
-  border: 1px solid var(--zh-border);
-  border-radius: var(--zh-radius-sm);
-  text-decoration: none;
+.settings-page { display:grid; grid-template-columns:clamp(150px,18%,210px) minmax(0,1fr); align-items:start; gap:16px 28px; border:0; border-radius:0; box-shadow:none; }
+.settings-page > h1 { grid-column:1/-1; margin:0; }
+.settings-section-nav { display:grid; gap:4px; }
+.settings-section-nav button { text-align:left; padding:9px 12px; border:0; border-radius:var(--zh-radius-sm); background:transparent; color:var(--zh-ink); font:inherit; cursor:pointer; }
+.settings-section-nav button[aria-current],.settings-section-nav button:hover { background:var(--zh-selected); }
+.settings-panel { min-width:0; max-width:760px; }
+.settings-panel .settings-section { margin:0; padding:0; border:0; }
+@media(max-width:760px) {
+ .settings-page { grid-template-columns:minmax(0,1fr); padding:14px; }
+ .settings-section-nav { display:flex; overflow-x:auto; border-bottom:1px solid var(--zh-border); }
+ .settings-section-nav button { white-space:nowrap; }
 }
 .settings-section [id], .settings-section[id] { scroll-margin-block-start: 85px; }
 .attachment-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--zh-gap-md); }

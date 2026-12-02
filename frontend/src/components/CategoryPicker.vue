@@ -62,10 +62,10 @@ const selection = computed<string | null>({
   width: 100%;
   min-height: 42px;
   padding: 8px 12px;
-  border: 1px solid var(--note-border, #dce7fc);
+  border: 1px solid var(--note-border, var(--zh-border));
   border-radius: 8px;
-  background: var(--note-field, #fafbfd);
-  color: var(--note-ink, #34445a);
+  background: var(--note-field, var(--zh-field));
+  color: var(--note-ink, var(--zh-ink));
   font: inherit;
 }
 </style>

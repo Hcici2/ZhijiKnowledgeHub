@@ -46,15 +46,15 @@ function save() {
 </template>
 
 <style scoped>
-.task-editor { flex-basis: 100%; min-width: 0; padding: 16px; background: #faf7f1; border: 1px solid #e8dfcf; border-radius: 12px; }
-.task-editor label { display: grid; gap: 6px; color: #766c5f; font-size: 12px; }
-.task-editor input, .task-editor select { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px; border: 1px solid #e5dccd; border-radius: 8px; background: white; color: #302d28; font: inherit; font-size: 14px; }
+.task-editor { flex-basis: 100%; min-width: 0; padding: 16px; background: var(--zh-field); border: 1px solid var(--zh-border); border-radius: 12px; }
+.task-editor label { display: grid; gap: 6px; color: var(--zh-muted); font-size: 12px; }
+.task-editor input, .task-editor select { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px; border: 1px solid var(--zh-border); border-radius: 8px; background: white; color: var(--zh-ink); font: inherit; font-size: 14px; }
 .task-editor-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
 .task-editor-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .task-editor-spacer { flex: 1; }
-.task-editor button { padding: 8px 10px; border: 1px solid #e5dccd; border-radius: 8px; background: white; color: #675640; cursor: pointer; }
-.task-editor button.task-editor-save { background: #98630e; color: white; border-color: #98630e; }
+.task-editor button { padding: 8px 10px; border: 1px solid var(--zh-border); border-radius: 8px; background: white; color: var(--zh-accent); cursor: pointer; }
+.task-editor button.task-editor-save { background: var(--zh-accent); color: white; border-color: var(--zh-accent); }
 .task-editor button:disabled { opacity: .5; cursor: default; }
-.task-editor p { color: #a23831; font-size: 13px; }
+.task-editor p { color: var(--zh-danger); font-size: 13px; }
 @media (max-width: 520px) { .task-editor-fields { grid-template-columns: 1fr; } }
 </style>
