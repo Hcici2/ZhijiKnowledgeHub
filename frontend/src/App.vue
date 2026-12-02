@@ -1235,7 +1235,7 @@ async function organizeSelectedRecords() {
 }
 
 function toggleBatchMove() {
-  if (batchMoveBusy.value) return
+  if (batchBusy.value || batchMoveBusy.value) return
   if (batchMoveIsActive.value) resetBatchMove()
   else {
     resetBatchMove()
@@ -1244,7 +1244,7 @@ function toggleBatchMove() {
 }
 
 function toggleBatchRecord(id: number) {
-  if (batchMoveBusy.value || isLoading.value) return
+  if (batchBusy.value || batchMoveBusy.value || isLoading.value) return
   batchIds.value = batchIds.value.includes(id)
     ? batchIds.value.filter(selected => selected !== id)
     : [...batchIds.value, id]
@@ -3858,29 +3858,8 @@ onUnmounted(() => {
                 <span>{{ !dailyReviewLoading && dailyReviewChanged ? '有未保存草稿' : dailyReviewExists ? '已写' : '开始写' }}</span>
                 <span aria-hidden="true">›</span>
               </button>
-          <div v-if="activeLibraryFilters.length" class="active-library-filters" aria-label="当前筛选">
-            <span>当前筛选</span>
-            <button v-for="filter in activeLibraryFilters" :key="filter.key" type="button" class="record-tag tag-filter"
-              :aria-label="'移除筛选 ' + filter.label" :disabled="batchMoveBusy || batchBusy" @click="removeLibraryFilter(filter.key)">
-              {{ filter.label }} <span aria-hidden="true">×</span>
-            </button>
-            <button type="button" class="note-toolbar-text" :disabled="batchMoveBusy || batchBusy" @click="clearLibraryFilters">清除全部筛选</button>
-          </div>
-          <div class="library-filters">
-            <form class="search-toolbar" @submit.prevent="searchRecords">
-              <select
-                v-if="activeView !== 'inbox'"
-                v-model="selectedCategory"
-                class="category-filter"
-                aria-label="筛选分类"
-                @change="categoryChanged"
-              >
-                <option value="">全部分类</option>
-                <option v-for="category in categories" :key="category" :value="category">
-                  {{ categoryLabel(category) }}
-                </option>
-              </select>
-
+          <div class="library-filters query-tools">
+            <form class="query-line" @submit.prevent="searchRecords">
               <div class="search-input-wrap">
                 <AppIcon class="search-icon" name="search" :size="18" />
                 <input
@@ -3893,28 +3872,42 @@ onUnmounted(() => {
                   title="快捷键 Ctrl+K"
                 />
               </div>
-
+              <button v-if="searchQuery || activeKeyword" type="button" class="query-icon" title="清除搜索" aria-label="清除搜索" @click="clearSearch"><AppIcon name="close" :size="15" /></button>
+              <button type="submit" class="query-submit" aria-label="搜索">搜索</button>
+            </form>
+            <div class="query-options">
+              <select
+                v-if="activeView !== 'inbox'"
+                v-model="selectedCategory"
+                class="category-filter"
+                aria-label="筛选分类"
+                @change="categoryChanged"
+              >
+                <option value="">全部分类</option>
+                <option v-for="category in categories" :key="category" :value="category">
+                  {{ categoryLabel(category) }}
+                </option>
+              </select>
               <select v-model="recordOrder" class="category-filter" aria-label="记录排序" @change="restartList">
                 <option value="newest">最新在前</option>
                 <option value="oldest">最早在前</option>
               </select>
-              <button type="submit" class="search-submit">搜索</button>
-              <button
-                v-if="searchQuery || activeKeyword"
-                type="button"
-                class="search-clear"
-                @click="clearSearch"
-              >
-                清除搜索
-              </button>
-            </form>
-
-            <div class="library-secondary-tools">
               <DateRangePicker v-if="!calendarVisible" :from="appliedDateFrom" :to="appliedDateTo"
                 label="笔记日期范围" @apply="applyDates" @preset="filterDatePreset" />
               <button type="button" class="search-clear advanced-filters-toggle" :aria-expanded="datesOpen" aria-controls="advanced-library-filters" aria-label="高级筛选" title="高级筛选" @click="datesOpen = !datesOpen"><AppIcon v-if="coreSplit" name="filter" :size="16" /><span v-else>高级筛选</span></button>
+
+              <button v-if="['library', 'inbox'].includes(activeView) && (recordCount || batchMoveIsActive)" type="button" class="query-icon" :aria-pressed="batchMoveIsActive" :aria-label="batchMoveIsActive ? '退出批量管理' : '批量管理'" :title="batchMoveIsActive ? '退出批量管理' : '批量管理'" :disabled="batchMoveBusy || batchBusy" :aria-busy="batchMoveBusy || batchBusy" @click="toggleBatchMove"><AppIcon name="tasks" :size="16" /></button>
             </div>
+          <div v-if="activeLibraryFilters.length" class="active-library-filters" aria-label="当前筛选">
+            <span>当前筛选</span>
+            <button v-for="filter in activeLibraryFilters" :key="filter.key" type="button" class="record-tag tag-filter"
+              :aria-label="'移除筛选 ' + filter.label" :disabled="batchMoveBusy || batchBusy" @click="removeLibraryFilter(filter.key)">
+              {{ filter.label }} <span aria-hidden="true">×</span>
+            </button>
+            <button type="button" class="note-toolbar-text" :disabled="batchMoveBusy || batchBusy" @click="clearLibraryFilters">清除全部筛选</button>
+          </div>
             <div v-show="datesOpen" id="advanced-library-filters" class="advanced-library-filters">
+            <p v-if="!savedSearches.length && !activeLibraryFilters.length && activeView === 'library' && !calendarVisible" class="section-description">选择分类、日期或输入关键词后，可以将条件保存为常用搜索。</p>
             <div v-if="!calendarVisible && (appliedDateFrom || appliedDateTo)" class="date-filter">
               <span v-if="appliedDateFrom || appliedDateTo" class="search-result-tip">
                 {{ appliedDateFrom || '不限开始' }} 至 {{ appliedDateTo || '不限结束' }}
@@ -3969,10 +3962,7 @@ onUnmounted(() => {
           </p>
 
           <div v-if="loadedRecordView === activeView || (!isLoading && !listError)">
-            <div v-if="activeView === 'library' && recordCount" class="batch-controls">
-              <button type="button" class="search-clear" :disabled="batchMoveBusy" @click="toggleBatchMove">
-                {{ batchMoveIsActive ? '退出批量管理' : '批量管理' }}
-              </button>
+            <div v-if="activeView === 'library' && recordCount && batchMoveIsActive" class="batch-controls">
               <button v-if="batchMoveIsActive" type="button" class="search-clear" :disabled="batchMoveBusy"
                 @click="batchIds = batchIds.length === records.length ? [] : records.map(record => record.id)">
                 {{ batchIds.length === records.length ? '取消全选' : '全选本页' }}
@@ -4015,7 +4005,7 @@ onUnmounted(() => {
               <button v-if="batchMovedTo" type="button" class="note-toolbar-text" @click="viewBatchDestination">查看目标日期</button>
             </p>
             <p v-if="(activeView === 'library' || activeView === 'trash') && batchMoveError" class="search-error" role="alert">{{ batchMoveError }}</p>
-            <div v-if="activeView === 'inbox' && recordCount" class="batch-controls">
+            <div v-if="activeView === 'inbox' && recordCount && batchMoveIsActive" class="batch-controls">
               <button type="button" class="search-clear" :disabled="batchBusy"
                 @click="batchIds = batchIds.length === records.length ? [] : records.map(record => record.id)">
                 {{ batchIds.length === records.length ? '取消全选' : '全选本页' }}
@@ -4032,7 +4022,7 @@ onUnmounted(() => {
             <p v-if="activeView === 'inbox' && batchError" class="search-error" role="alert">{{ batchError }}</p>
             <div v-for="record in records" :key="record.id" :data-record-id="record.id" class="record-item" :class="{ 'record-pinned': record.pinned, 'record-selected': detailOpen && linkedRecord?.id === record.id, 'batch-record-active': batchMoveIsActive, 'batch-record-selected': batchMoveIsActive && batchIds.includes(record.id) }"
               @click="openRecordFromRow(record, $event)">
-              <input v-if="activeView === 'inbox' || activeView === 'trash' || batchMoveIsActive" v-model="batchIds" type="checkbox" :value="record.id"
+              <input v-if="activeView === 'trash' || batchMoveIsActive" v-model="batchIds" type="checkbox" :value="record.id"
                 :aria-label="'选择记录 ' + record.title" :disabled="batchBusy || batchMoveBusy" />
               <div class="record-icon"><AppIcon name="note" /></div>
 
@@ -6790,7 +6780,7 @@ textarea::placeholder {
   flex-wrap: wrap;
 }
 
-.note-workspace.is-split .search-input-wrap {
+.note-workspace.is-split .search-toolbar .search-input-wrap {
   order: -1;
   flex-basis: 100%;
 }
@@ -7481,3 +7471,5 @@ dialog.note-detail-dialog[open]:has(.edit-form) { max-height: calc(100dvh - 24px
 <style scoped src="./workspace.css"></style>
 
 <style scoped src="./documents.css"></style>
+
+<style scoped src="./calendar-workspace.css"></style>
