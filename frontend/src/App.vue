@@ -2,6 +2,7 @@
 <script setup lang="ts">
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { siteDomain, taskSection, taskSections } from './modulePresentation'
 import bookIcon from './assets/workspace-book.svg'
 import CategoryPicker from './components/CategoryPicker.vue'
 import NoteCalendar from './components/NoteCalendar.vue'
@@ -825,6 +826,7 @@ function highlight(text: string) {
 }
 
 function excerpt(record: KnowledgeRecord) {
+  if (activeView.value === 'web' && record.url && record.content.trim() === record.url) return ''
   const lines = notePreviewText(record.content)
   if (!activeKeyword.value) {
     const preview = (lines[0] === record.title ? lines.slice(1) : lines).join(' ')
@@ -3197,6 +3199,14 @@ const displayedTasks = computed(() => statusTasks.value.filter(task => {
   }
   return true
 }))
+const taskGroups = computed(() => {
+  const groups = new Map(taskSections.map(label => [label, [] as NoteTask[]]))
+  for (const task of displayedTasks.value) {
+    groups.get(taskSection(task, taskToday.value, isOverdue(task)))!.push(task)
+  }
+  return Array.from(groups, ([label, tasks]) => ({ label, tasks })).filter(group => group.tasks.length)
+})
+
 function selectTaskDay(day: string) {
   taskDay.value = day
   taskPeriod.value = 'date'
@@ -3602,7 +3612,7 @@ onUnmounted(() => {
         </section>
 
         <!-- 最近记录 -->
-        <section v-else-if="activeView === 'attachments' || (activeView === 'trash' && attachmentTrashVisible)" class="recent-card attachment-page">
+        <section v-else-if="activeView === 'attachments' || (activeView === 'trash' && attachmentTrashVisible)" class="recent-card module-surface attachment-page">
           <header class="recent-heading">
             <div class="library-heading"><h1>{{ attachmentTrashVisible ? '回收站' : '附件库' }}</h1><p class="section-description">{{ visibleAttachments.length }} 个文件</p></div>
             <div class="settings-fields">
@@ -3617,8 +3627,9 @@ onUnmounted(() => {
           <nav v-if="attachmentTrashVisible" class="settings-fields attachment-filters" aria-label="回收站类型">
             <button type="button" class="search-clear" :disabled="attachmentActionBusy" @click="openView('trash')">笔记</button>
             <button type="button" class="search-submit" aria-current="page">附件</button>
+            <span class="section-description">附件保留至手动永久删除</span>
           </nav>
-          <div class="settings-fields attachment-filters">
+          <div class="settings-fields attachment-filters file-toolbar">
             <input v-model="attachmentQuery" type="search" class="category-filter" aria-label="搜索文件名或来源笔记" placeholder="搜索文件名或来源笔记" />
             <select v-model="attachmentKind" class="category-filter" aria-label="附件类型">
               <option value="">全部类型</option><option>图片</option><option>PDF</option><option>视频</option><option>其他文件</option>
@@ -3627,6 +3638,9 @@ onUnmounted(() => {
               <option value="newest">最新在前</option><option value="oldest">最早在前</option>
               <option value="name">按名称</option><option value="size">体积从大到小</option>
             </select>
+            <DateRangePicker :key="attachmentTrashVisible ? 'deleted' : 'uploaded'" :from="attachmentDateFrom" :to="attachmentDateTo"
+              :label="attachmentTrashVisible ? '删除日期范围' : '上传日期范围'"
+              @apply="applyAttachmentDates" @preset="filterAttachmentPreset" />
             <label v-if="!attachmentTrashVisible" class="section-description"><input v-model="onlyUnlinkedAttachments" type="checkbox" /> 只看未关联（{{ unlinkedAttachmentCount }}）</label>
           </div>
           <p v-if="!attachmentTrashVisible && !libraryAttachmentsLoading && !libraryAttachmentsError" class="section-description">
@@ -3646,11 +3660,6 @@ onUnmounted(() => {
               </li>
             </ul>
           </section>
-          <div class="settings-fields attachment-filters" role="group" :aria-label="attachmentTrashVisible ? '按删除日期筛选' : '按上传日期筛选'">
-            <DateRangePicker :key="attachmentTrashVisible ? 'deleted' : 'uploaded'" :from="attachmentDateFrom" :to="attachmentDateTo"
-              :label="attachmentTrashVisible ? '删除日期范围' : '上传日期范围'"
-              @apply="applyAttachmentDates" @preset="filterAttachmentPreset" />
-          </div>
           <p v-if="attachmentDateInvalid" class="search-error" role="alert">起始日期必须早于或等于结束日期。</p>
           <p v-if="attachmentActionMessage" role="status" class="section-description">{{ attachmentActionMessage }}</p>
           <div v-if="(attachmentTrashVisible || attachmentBatchMode) && !libraryAttachmentsLoading && !libraryAttachmentsError && visibleAttachments.length" class="settings-fields attachment-filters">
@@ -3673,14 +3682,24 @@ onUnmounted(() => {
           <p v-else-if="libraryAttachmentsError" role="alert" class="search-error">{{ libraryAttachmentsError }}</p>
           <p v-else-if="!visibleAttachments.length" class="empty-state">{{ attachmentLibrary.length ? '没有匹配的附件。' : attachmentTrashVisible ? '附件回收站是空的。' : '还没有附件。新建或编辑笔记时可以添加。' }}</p>
           <ul v-else class="attachment-list" :class="{ 'attachment-grid': attachmentGrid && !attachmentTrashVisible }">
-            <li v-for="file in visibleAttachments" :key="file.id" class="attachment-row">
-              <label class="attachment-file-info">
-                <strong><input v-if="attachmentTrashVisible || attachmentBatchMode" v-model="selectedAttachmentIds" type="checkbox" :value="file.id"
+            <li v-for="file in visibleAttachments" :key="file.id" class="attachment-row file-entry" :class="{ 'file-selected': selectedAttachmentIds.includes(file.id) && (attachmentTrashVisible || attachmentBatchMode) }">
+              <div class="file-tile" :data-kind="attachmentType(file.name)">
+                <AttachmentPreview v-if="attachmentInlineKind(file.name)" :kind="attachmentInlineKind(file.name)" :name="file.name" :src="attachmentUrl(file, true, attachmentTrashVisible)" />
+                <span v-else class="file-format" :title="attachmentType(file.name)"><AppIcon name="note" :size="22" />{{ file.name.match(/\.([a-z\d]{1,8})$/i)?.[1]?.toUpperCase() || '文件' }}</span>
+              </div>
+              <label class="attachment-file-info" :title="file.name">
+                <strong class="file-name"><input v-if="attachmentTrashVisible || attachmentBatchMode" v-model="selectedAttachmentIds" type="checkbox" :value="file.id"
                   :aria-label="'选择附件 ' + file.name" :disabled="attachmentActionBusy" /> {{ file.name }}</strong>
                 <span class="section-description">{{ attachmentType(file.name) }} · {{ attachmentSize(file.size) }}{{ file.deleted_at ? ' · 来源在回收站' : !file.record_id ? ' · 未关联笔记' : '' }}</span>
                 <span v-if="attachmentDateLabel(file)" class="section-description">{{ attachmentDateLabel(file) }}</span>
                 <span v-if="file.record_title" class="section-description">来源 · {{ file.record_title }}</span>
               </label>
+              <details class="file-details">
+                <summary>文件详情</summary>
+                <div class="file-detail-content"><strong>{{ file.name }}</strong><span>{{ attachmentType(file.name) }} · {{ attachmentSize(file.size) }}</span>
+                <span>{{ attachmentDateLabel(file) }}</span><span>{{ file.record_title || '未关联笔记' }}</span><a v-if="attachmentCanPreview(file.name)" :href="attachmentUrl(file, true, attachmentTrashVisible)" target="_blank" rel="noopener">打开原件预览</a></div>
+              </details>
+              <div class="file-actions">
               <template v-if="attachmentTrashVisible">
                 <button type="button" class="note-toolbar-text" :disabled="attachmentActionBusy" @click="changeAttachmentTrash(file, 'restore')">恢复</button>
                 <button type="button" class="note-toolbar-text" :disabled="attachmentActionBusy" @click="changeAttachmentTrash(file, 'purge')">永久删除</button>
@@ -3692,12 +3711,12 @@ onUnmounted(() => {
               </template>
               <a v-if="!attachmentInlineKind(file.name) && attachmentCanPreview(file.name)" class="note-toolbar-text" :href="attachmentUrl(file, true, attachmentTrashVisible)" target="_blank" rel="noopener">预览</a>
               <a class="note-toolbar-text" :href="attachmentUrl(file, false, attachmentTrashVisible)" :download="file.name">下载</a>
-              <AttachmentPreview v-if="attachmentInlineKind(file.name)" :kind="attachmentInlineKind(file.name)" :name="file.name" :src="attachmentUrl(file, true, attachmentTrashVisible)" />
+              </div>
             </li>
           </ul>
         </section>
 
-        <section v-else-if="activeView === 'tasks'" class="recent-card tasks-page">
+        <section v-else-if="activeView === 'tasks'" class="recent-card module-surface tasks-page">
           <header class="recent-heading">
             <div class="library-heading">
               <h1>待办事项</h1>
@@ -3750,8 +3769,11 @@ onUnmounted(() => {
           <p v-if="tasksLoading" class="section-description" role="status">正在读取待办…</p>
           <p v-if="tasksLoadError || taskPageError" class="search-error" role="alert">{{ tasksLoadError || taskPageError }}</p>
           <div class="workspace-scroll-region" role="region" aria-label="待办列表" tabindex="0">
-          <ul v-if="displayedTasks.length && !tasksLoadError" class="task-list">
-            <li v-for="task in displayedTasks" :key="task.id" class="task-row" :class="{ 'task-completed': task.completed_at }">
+          <div v-if="displayedTasks.length && !tasksLoadError" class="task-groups">
+          <section v-for="group in taskGroups" :key="group.label" class="task-group">
+            <h2>{{ group.label }} <small>{{ group.tasks.length }}</small></h2>
+            <ul class="task-list">
+            <li v-for="task in group.tasks" :key="task.id" class="task-row" :class="{ 'task-completed': task.completed_at }">
               <input v-if="taskBatchMode" v-model="selectedTaskIds" type="checkbox" :value="task.id" :aria-label="'选择待办：' + task.title"
                 :disabled="taskBatchBusy || editingTaskId !== null || (!selectedTaskIds.includes(task.id) && selectedTaskIds.length >= 200)" />
               <label class="task-check">
@@ -3760,18 +3782,20 @@ onUnmounted(() => {
                 <span>{{ task.title }}</span>
               </label>
               <div class="task-meta">
-                <span v-if="task.priority" class="task-priority" :class="{ urgent: task.priority === 2 }">{{ task.priority === 2 ? '紧急' : '重要' }}</span>
-                <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy" @click="startTaskEdit(task)">编辑 / 改期</button>
-                <span v-if="task.due_date" :class="{ 'task-overdue': isOverdue(task) }">
-                  {{ isOverdue(task) ? '已逾期 · ' : '截止 ' }}{{ task.due_date }} {{ task.due_time || '' }}
+                <span class="task-priority" :data-priority="task.priority" :class="{ urgent: task.priority === 2 }">{{ task.priority === 2 ? '紧急' : task.priority === 1 ? '重要' : '普通' }}</span>
+
+                <span class="task-due" :class="{ 'task-overdue': isOverdue(task) }">
+                  {{ task.due_date ? (isOverdue(task) ? '已逾期 · ' : '') : '无截止日期' }}{{ task.due_date }} {{ task.due_time || '' }}
                 </span>
-                <button type="button" class="note-toolbar-text" @click="openTaskSource(task)">{{ task.record_title }}</button>
+                <button type="button" class="note-toolbar-text task-source" :title="task.record_title" @click="openTaskSource(task)">{{ task.record_title }}</button>
+                <div class="task-actions">
+                <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy" @click="startTaskEdit(task)">编辑 / 改期</button>
                 <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy || editingTaskId === task.id"
-                  @click="changeTask(task, true)">移除</button>
+                  @click="changeTask(task, true)">移除</button></div>
               </div>
               <TaskEditor v-if="editingTaskId === task.id" :key="task.id" :task="task" :busy="activeTaskRequests.has(task.id)" :error="taskEditError" @save="saveTaskDetails(task, $event)" @cancel="editingTaskId = null" />
             </li>
-          </ul>
+          </ul></section></div>
           <p v-else-if="!tasksLoading && !tasksLoadError" class="empty-state">
             {{ taskFilter === 'completed' ? '还没有已完成的待办。' : '没有符合当前筛选的待办。可切换日期范围，或从笔记详情添加。' }}
           </p>
@@ -3781,7 +3805,7 @@ onUnmounted(() => {
         <div v-else class="note-workspace" :class="{ 'is-split': splitReader || coreSplit, 'core-split': coreSplit }"
           :style="coreSplit ? { '--library-pane-width': libraryPaneWidth + 'px', '--editor-pane-width': editingId !== null && editWindowWidth ? editWindowWidth + 'px' : undefined } : splitReader && editingId !== null && editWindowWidth ? { gridTemplateColumns: 'minmax(336px, 1fr) clamp(350px, ' + editWindowWidth + 'px, calc(100% - 352px))' } : undefined"
           @click.self="splitReader && dismissReader()">
-        <section class="recent-card library-card" :class="{ 'library-list-card': !calendarVisible }">
+        <section class="recent-card library-card" :class="{ 'library-list-card': !calendarVisible, 'web-directory module-surface': activeView === 'web', 'trash-directory module-surface': activeView === 'trash' }">
           <div class="recent-heading">
             <div class="library-heading">
               <h1>{{ viewDetails.label }}</h1>
@@ -3821,12 +3845,12 @@ onUnmounted(() => {
             </div>
           </div>
           <p v-if="exportError" class="search-error" role="alert">{{ exportError }}</p>
-          <button v-if="activeView === 'trash'" type="button" class="search-clear" @click="openView('settings')">
-            回收站设置
-          </button>
+
           <nav v-if="activeView === 'trash'" class="settings-fields attachment-filters" aria-label="回收站类型">
             <button type="button" class="search-submit" aria-current="page">笔记</button>
             <button type="button" class="search-clear" @click="openView('trash', undefined, true)">附件</button>
+            <span class="retention-info">{{ trashPolicyEnabled === null ? '保留策略待确认' : trashPolicyEnabled ? '删除后保留 30 天' : '保留至手动永久删除' }}</span>
+            <button type="button" class="note-toolbar-text" @click="openView('settings')">回收站设置</button>
           </nav>
           <p v-if="recordActionStatus" class="search-result-tip" role="status">{{ recordActionStatus }}</p>
           <p v-if="recordActionError" class="search-error" role="alert">{{ recordActionError }}</p>
@@ -4024,7 +4048,7 @@ onUnmounted(() => {
               @click="openRecordFromRow(record, $event)">
               <input v-if="activeView === 'trash' || batchMoveIsActive" v-model="batchIds" type="checkbox" :value="record.id"
                 :aria-label="'选择记录 ' + record.title" :disabled="batchBusy || batchMoveBusy" />
-              <div class="record-icon"><AppIcon name="note" /></div>
+              <div class="record-icon"><span v-if="activeView === 'web' && record.url" class="site-monogram">{{ siteDomain(record.url).replace(/^www\./, '').slice(0, 1).toUpperCase() }}</span><AppIcon v-else :name="activeView === 'trash' ? 'trash' : 'note'" /></div>
 
               <div class="record-content">
 
@@ -4073,12 +4097,13 @@ onUnmounted(() => {
                       <mark v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template>
                     </template>
                   </p>
+                  <span v-if="activeView === 'web' && record.url" class="site-domain">{{ siteDomain(record.url) }}</span>
                   <a v-if="record.url && !batchMoveIsActive" :href="record.url" target="_blank" rel="noopener noreferrer">打开网站</a>
 
                   <div class="record-meta">
                     <button v-if="!batchMoveIsActive && !record.deletedAt && editDraftIds.has(record.id)" type="button"
                       class="record-tag draft-continue-button" :aria-label="'继续编辑草稿：' + record.title" @click="openLinks(record, 'edit')">继续编辑草稿</button>
-                    <span v-if="record.pinned" class="pin-indicator">置顶</span>
+                    <span v-if="record.pinned && activeView !== 'trash'" class="pin-indicator">置顶</span>
                     <span class="record-category">
                       <template v-for="(part, index) in highlight(record.category)" :key="index"><mark
                         v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>
@@ -4088,7 +4113,8 @@ onUnmounted(() => {
                       <template v-for="(part, index) in highlight(tag)" :key="index"><mark
                         v-if="part.matched">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template>
                     </button>
-                    <span v-if="record.noteDate && record.noteDate !== record.createdDay" :title="'实际创建 ' + record.time">
+                    <span v-if="activeView === 'trash' && record.deletedAt">删除于 {{ formatTime(record.deletedAt) }}</span>
+                    <span v-else-if="record.noteDate && record.noteDate !== record.createdDay" :title="'实际创建 ' + record.time">
                       {{ record.noteDate }}
                     </span>
                     <span v-else>{{ record.time }}</span>
@@ -7473,3 +7499,4 @@ dialog.note-detail-dialog[open]:has(.edit-form) { max-height: calc(100dvh - 24px
 <style scoped src="./documents.css"></style>
 
 <style scoped src="./calendar-workspace.css"></style>
+<style scoped src="./module-workspaces.css"></style>
