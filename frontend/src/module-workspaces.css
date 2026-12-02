@@ -41,8 +41,9 @@
 .file-actions { display:flex; gap:4px; flex-wrap:wrap; align-items:center; }
 .file-actions .note-toolbar-text { padding-inline:6px; font-size:12px; }
 .file-details { min-width:0; font-size:12px; }
+.file-entry:has(.file-details[open]) .file-details { grid-column:1/-1; grid-row:2; padding:8px 12px; background:var(--zh-bg); }
 .file-details summary { cursor:pointer; color:var(--zh-accent); padding:6px 0; }
-.file-detail-content { display:grid; gap:4px; overflow-wrap:anywhere; max-width:24ch; }
+.file-detail-content { display:grid; gap:4px; overflow-wrap:anywhere; max-width:65ch; }
 .attachment-page .attachment-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,214px),1fr)); gap:16px; }
 .attachment-page .attachment-grid .file-entry { display:flex; flex-flow:column nowrap; min-width:0; align-items:stretch; justify-content:flex-start; gap:7px; padding:10px; border:1px solid var(--zh-border); border-radius:var(--zh-radius-sm); }
 .attachment-page .attachment-grid .attachment-file-info { flex-basis:auto; }
