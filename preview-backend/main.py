@@ -3,6 +3,8 @@ from datetime import date, datetime
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 import asyncio
 import logging
+import os
+import time
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -39,7 +41,7 @@ async def lifespan(app):
     def tick():
         with get_db() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            reconcile(conn, stamp())
+            reconcile(conn, stamp(conn), int(time.time()))
 
     async def maintain_timers():
         while True:
@@ -97,7 +99,7 @@ async def protect_browser_requests(request: Request, call_next):
 
 BASE_DIR = Path(__file__).resolve().parent
 
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = Path(os.environ.get("ZHIJI_DATA_DIR", BASE_DIR / "data")).resolve()
 
 DB_PATH = DATA_DIR / "zhiji.db"
 
@@ -117,10 +119,12 @@ def init_db():
     # Back up existing user data before the additive task scheduling migration.
     if DB_PATH.exists():
         with closing(sqlite3.connect(DB_PATH)) as source:
+            if source.execute("PRAGMA user_version").fetchone()[0] > 1:
+                raise RuntimeError("资料库版本较新，请使用兼容的知己版本。")
             columns = {row[1] for row in source.execute("PRAGMA table_info(note_tasks)")}
             timer_installed = source.execute("SELECT 1 FROM sqlite_master WHERE name='timer_run'").fetchone()
             if columns and (not {"due_time", "priority"}.issubset(columns) or not timer_installed):
-                backup_dir = DB_PATH.parent / "backups"
+                backup_dir = Path(os.environ.get("ZHIJI_BACKUP_DIR", DB_PATH.parent / "backups"))
                 backup_dir.mkdir(exist_ok=True)
                 backup_path = backup_dir / ("before-task-timer-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".db")
                 with closing(sqlite3.connect(backup_path)) as target:
@@ -268,6 +272,7 @@ def init_db():
             """)
 
             migrate_timer(conn)
+            conn.execute("PRAGMA user_version=1")
 
         if added_columns:
             print(

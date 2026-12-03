@@ -34,3 +34,5 @@
 **/dist/
 !/preview-backend/timer.py
 !/preview-backend/test_timer.py
+!/windows/
+!/preview-backend/test_timer_process.py

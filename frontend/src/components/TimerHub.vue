@@ -2,7 +2,7 @@
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
 import {duration,localInput,timerRequest,notificationFeedback,correctionText,type TimerNotice,type Run,type Interval,type Requester} from '../timer'
 const p=defineProps<{request:Requester}>()
-const emit=defineEmits<{change:[]}>()
+const emit=defineEmits<{change:[];closed:[]}>()
 const active=ref<Run|null>(null),dialog=ref<HTMLDialogElement>(),selected=ref(0),title=ref('')
 const runs=ref<Run[]>([]),history=ref<{kind:string;detail:string;effective:number;written:number}[]>([]),busy=ref(false),error=ref(''),notice=ref('')
 const completed=ref(false)
@@ -17,13 +17,13 @@ function enableSound(){try{sound??=new AudioContext();void sound.resume().catch(
 function ring(){if(sound?.state!=='running')return;const tone=sound.createOscillator(),gain=sound.createGain();gain.gain.value=.09;tone.connect(gain);gain.connect(sound.destination);tone.start();tone.stop(sound.currentTime+.3)}
 async function refresh(){
  if(polling)return;polling=true
- try{const d=await timerRequest<{active:Run|null;now:number;notices?:TimerNotice[]}>(p.request,'')
+ try{const d=await timerRequest<{active:Run|null;now:number;native_sound?:boolean;notices?:TimerNotice[]}>(p.request,'')
  if(disposed)return
  active.value=d.active;serverTime.value=d.now;sample=performance.now();tick.value=0
  const state=d.active?.id+':'+d.active?.state
  if(lastActive!==undefined&&lastActive!==state)emit('change')
  lastActive=state
- for(const n of [...(d.notices||[])].reverse()){if(!seen.has(n.id)){const f=notificationFeedback(n,d.now,!seeded);if(seeded || d.now-n.written<30){notice.value=f.text;if(f.sound)ring();emit('change')}}seen.add(n.id)}
+ for(const n of [...(d.notices||[])].reverse()){if(!seen.has(n.id)){const f=notificationFeedback(n,d.now,!seeded);if(seeded || d.now-n.written<30){notice.value=f.text;if(f.sound&&!d.native_sound)ring();emit('change')}}seen.add(n.id)}
  seeded=true
  }catch(e){if(!disposed)error.value=String(e)}finally{polling=false}
 }
@@ -57,12 +57,12 @@ function saveCorrection(){const e=edit.value;if(!e)return
  return write(()=>timerRequest(p.request,'/runs/'+e.run+'/correct','POST',{op_id:crypto.randomUUID(),interval_id:e.id,start:new Date(e.from).getTime()/1000,end:new Date(e.to).getTime()/1000,reason:e.reason})).then(()=>{if(!error.value)edit.value=null})}
 onMounted(()=>{void refresh();let count=0;handle=window.setInterval(()=>{tick.value=Math.max(0,(performance.now()-sample)/1000);if(++count%3===0)void refresh()},1000)})
 onBeforeUnmount(()=>{disposed=true;clearInterval(handle);void sound?.close()})
-defineExpose({active,action,open,busy})
+defineExpose({active,action,open,busy,dialog})
 </script>
 <template>
 <div v-if="active" class="focus-strip"><button @click="open(active.task_id,active.title)" :title="active.title">{{active.title}}</button><b>{{active.seconds&&active.policy==='continue'&&elapsed>active.seconds?'+':''}}{{duration(active.seconds?Math.abs(active.seconds-elapsed):elapsed)}}</b><button :disabled="busy" @click="action(active.task_id,active.state==='paused'?'resume':'pause')">{{active.state==='paused'?'继续':'暂停'}}</button><button :disabled="busy" @click="action(active.task_id,'stop')">结束</button></div>
 <div v-if="notice||error" class="timer-notice" role="status">{{error||notice}} <button @click="notice=error=''">关闭</button></div>
-<dialog ref="dialog" @keydown.esc.stop.prevent="dialog?.close()" class="timer-sheet" aria-labelledby="timer-name" @click.self="dialog?.close()"><header><div><small>任务时间</small><h2 id="timer-name">{{title}}</h2></div><button @click="dialog?.close()">关闭</button></header>
+<dialog ref="dialog" @close="emit('closed')" @keydown.esc.stop.prevent="dialog?.close()" class="timer-sheet" aria-labelledby="timer-name" @click.self="dialog?.close()"><header><div><small>任务时间</small><h2 id="timer-name">{{title}}</h2></div><button @click="dialog?.close()">关闭</button></header>
 <section v-if="active?.task_id===selected"><b>{{duration(elapsed)}}</b> · {{active.state==='paused'?'已暂停':'计时中'}} <div class="commands"><button :disabled="busy" @click="action(selected,active.state==='paused'?'resume':'pause')">{{active.state==='paused'?'继续':'暂停'}}</button><button :disabled="busy" @click="action(selected,'stop')">结束计时</button><button :disabled="busy" @click="action(selected,'complete')">结束并完成待办</button></div></section>
 <form v-else-if="!completed" @submit.prevent="action(selected,'start',true)"><label>计时方式<select v-model="mode"><option value="up">正向计时</option><option value="down">倒计时</option></select></label><template v-if="mode==='down'"><div class="timer-presets" aria-label="常用倒计时"><button v-for="v in [5,10,15,25,60]" :key="v" type="button" :aria-pressed="mins===v" @click="mins=v">{{v}} 分</button></div><label>自定义分钟<input v-model.number="mins" list="timer-presets" type="number" min="1" required><datalist id="timer-presets"><option v-for="v in [5,10,15,25,60]" :key="v" :value="v"/></datalist></label><label>到时行为<select v-model="policy"><option value="stop">提醒并结束计时</option><option value="complete">提醒并完成待办</option><option value="continue">提醒并继续计时</option></select></label></template><button class="primary" :disabled="busy">开始计时</button></form>
 <details><summary>计划与提醒</summary><form @submit.prevent="savePlan"><label>计划开始<input v-model="start" type="datetime-local" step="1"></label><label>计划结束<input v-model="end" type="datetime-local" step="1"></label><label>提醒时间<input v-model="remind" type="datetime-local" step="1"></label><small>到点提醒，实际开始时间由你点击开始时记录。</small><button :disabled="busy">保存计划</button></form></details>

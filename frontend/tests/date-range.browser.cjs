@@ -62,7 +62,10 @@ async function main() {
       else await button(method,panel).click()
       await panel.waitFor({state:'hidden'})
       assert.equal(requests.length,count)
-      if(method!=='outside') assert.ok(await trigger.evaluate(el=>el===document.activeElement), method+' active='+await page.evaluate(()=>document.activeElement.outerHTML.slice(0,300))+' trigger visible='+await trigger.isVisible())
+      if(method!=='outside') {
+        // The browser dispatches popover "toggle" after hiding the panel.
+        await page.waitForFunction(el=>el===document.activeElement,await trigger.elementHandle(),{timeout:1000})
+      }
       assert.deepEqual(await scroll(),initial)
       assert.deepEqual(await bounds(),pos)
       await open()

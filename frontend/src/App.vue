@@ -2788,14 +2788,15 @@ function resetReaderActionSections(event: ToggleEvent) {
   }
 }
 
-watch(splitReader, async () => {
+async function syncReadingDialog() {
   await nextTick()
   if (!detailOpen.value) return
   const dialog = linkDialog.value
   if (!dialog) return
   if (splitReader.value && dialog.open) dialog.close()
-  else if (!splitReader.value && !dialog.open) dialog.showModal()
-})
+  else if (!splitReader.value && !dialog.open && !timerHub.value?.dialog?.open) dialog.showModal()
+}
+watch(splitReader, syncReadingDialog)
 
 function followLink(id: number) {
   if (linkedRecord.value) previousLinkIds.value.push(linkedRecord.value.id)
@@ -3463,7 +3464,7 @@ onUnmounted(() => {
 
     <!-- 右侧主工作区 -->
     <main class="main-area">
-      <div class="workspace-heading"><TimerHub ref="timerHub" :request="recordsRequest" @change="timerChanged" />
+      <div class="workspace-heading"><TimerHub ref="timerHub" :request="recordsRequest" @change="timerChanged" @closed="syncReadingDialog" />
       <header class="topbar">
         <div class="breadcrumb">
           <button type="button" class="note-icon-button sidebar-toggle" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'"
@@ -3507,6 +3508,7 @@ onUnmounted(() => {
 
           <section id="settings-overview" class="settings-section" v-show="settingsGroup === '数据概览'">
             <h2>数据概览</h2>
+            <p class="section-description">知己 0.2.0-n1.1 · 资料库版本 1</p>
             <dl v-if="settingsOverview" class="settings-counts">
               <div><dt>知识库记录</dt><dd>{{ settingsOverview.active }}</dd></div>
               <div><dt>待整理</dt><dd>{{ settingsOverview.inbox }}</dd></div>

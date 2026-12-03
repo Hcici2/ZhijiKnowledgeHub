@@ -1,6 +1,7 @@
 """Local focus clock. All persisted timestamps are Unix seconds; boundaries are half-open."""
 import calendar
 import json
+import os
 import sqlite3
 import time
 import sys
@@ -49,6 +50,8 @@ def migrate(conn):
            start INTEGER NOT NULL, end INTEGER, state TEXT NOT NULL, seconds INTEGER, policy TEXT NOT NULL, fired INTEGER NOT NULL DEFAULT 0)""",
         "CREATE UNIQUE INDEX IF NOT EXISTS single_focus ON timer_run((1)) WHERE end IS NULL",
         "CREATE INDEX IF NOT EXISTS task_runs ON timer_run(task_id,start)",
+        """CREATE TABLE IF NOT EXISTS timer_clock(run_id TEXT PRIMARY KEY REFERENCES timer_run(id) ON DELETE CASCADE,
+           boot TEXT NOT NULL, epoch_offset REAL NOT NULL)""",
         """CREATE TABLE IF NOT EXISTS timer_interval(id INTEGER PRIMARY KEY,run_id TEXT NOT NULL REFERENCES timer_run(id) ON DELETE CASCADE,
            kind TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER)""",
         "CREATE INDEX IF NOT EXISTS run_intervals ON timer_interval(run_id,id)",
@@ -78,15 +81,28 @@ def migrate(conn):
 # Keep elapsed time stable across manual wall-clock adjustments in this process.
 # Windows uses GetTickCount64 here because its count includes suspended time.
 if sys.platform == 'win32':
-    from ctypes import windll, c_ulonglong
+    from ctypes import windll, c_ulonglong, create_string_buffer, byref, c_ulong
     windll.kernel32.GetTickCount64.restype = c_ulonglong
     def elapsed():
         return windll.kernel32.GetTickCount64() / 1000
+    # SYSTEM_BOOT_ENVIRONMENT_INFORMATION begins with a GUID that survives
+    # process restarts but changes when Windows boots.
+    _boot_info = create_string_buffer(32)
+    _size = c_ulong()
+    _boot_status = windll.ntdll.NtQuerySystemInformation(90, _boot_info, len(_boot_info), byref(_size))
+    BOOT = _boot_info.raw[:16].hex() if _boot_status == 0 else ''
 else:
     elapsed = time.monotonic
+    BOOT = ''
 _clock_offset = time.time() - elapsed()
 
-def stamp():
+def stamp(db=None):
+    if db is not None and BOOT:
+        anchor = db.execute("""SELECT c.epoch_offset FROM timer_clock c JOIN timer_run r ON r.id=c.run_id
+            WHERE r.end IS NULL AND c.boot=?""",(BOOT,)).fetchone()
+        if anchor is not None:
+            return int(anchor[0]+elapsed())
+        return int(time.time())
     return int(_clock_offset + elapsed())
 
 
@@ -126,7 +142,8 @@ def finish(db,r,at,complete):
         db.execute("UPDATE note_tasks SET completed_at=COALESCE(completed_at,?) WHERE id=?",(completed,r['task_id']))
 
 
-def reconcile(db,now):
+def reconcile(db,now,wall=None):
+    written=now if wall is None else wall
     r=active(db)
     if r and r['state']=='running' and r['seconds'] and not r['fired']:
         i=db.execute('SELECT start FROM timer_interval WHERE run_id=? AND end IS NULL',(r['id'],)).fetchone()
@@ -136,11 +153,11 @@ def reconcile(db,now):
             db.execute('UPDATE timer_run SET fired=1 WHERE id=?',(r['id'],))
             if r['policy']!='continue':
                 finish(db,r,due,r['policy']=='complete')
-            event(db,'due:'+r['id'],r['id'],r['task_id'],'due',due,now,{'message':r['title']+' · 倒计时结束'})
+            event(db,'due:'+r['id'],r['id'],r['task_id'],'due',due,written,{'message':r['title']+' · 倒计时结束'})
     for p in db.execute("""SELECT p.*,t.title FROM timer_task p JOIN note_tasks t ON t.id=p.task_id JOIN records r ON r.id=t.record_id
-        WHERE p.remind<=? AND p.notified IS NULL AND t.completed_at IS NULL AND r.deleted_at IS NULL""",(now,)).fetchall():
-        db.execute('UPDATE timer_task SET notified=? WHERE task_id=?',(now,p['task_id']))
-        event(db,str(uuid4()),None,p['task_id'],'reminder',p['remind'],now,{'message':p['title']+' · 计划提醒'})
+        WHERE p.remind<=? AND p.notified IS NULL AND t.completed_at IS NULL AND r.deleted_at IS NULL""",(written,)).fetchall():
+        db.execute('UPDATE timer_task SET notified=? WHERE task_id=?',(written,p['task_id']))
+        event(db,str(uuid4()),None,p['task_id'],'reminder',p['remind'],written,{'message':p['title']+' · 计划提醒'})
 
 
 def apply(db,tid,cmd,now):
@@ -157,6 +174,7 @@ def apply(db,tid,cmd,now):
         if t['completed_at']: raise HTTPException(409,'任务已经完成')
         rid=str(uuid4())
         db.execute("INSERT INTO timer_run(id,task_id,start,state,seconds,policy) VALUES(?,?,?,'running',?,?)",(rid,tid,now,cmd.seconds,cmd.policy))
+        db.execute("INSERT INTO timer_clock VALUES(?,?,?)",(rid,BOOT,now-elapsed()))
         db.execute("INSERT INTO timer_interval(run_id,kind,start) VALUES(?,'work',?)",(rid,now))
     else:
         if not r or r['task_id']!=tid or r['id']!=cmd.run_id: raise HTTPException(409,'此执行已变更，请刷新')
@@ -223,15 +241,15 @@ def timer_router(get_db,auth):
     def transact(fn):
         with get_db() as db:
             db.execute('BEGIN IMMEDIATE')
-            now=stamp()
-            reconcile(db,now)
+            now=stamp(db)
+            reconcile(db,now,int(time.time()))
             return fn(db,now)
     @router.get('')
     def status():
         def snapshot(db,now):
             notices=[{'id':r['id'],'task_id':r['task_id'],'message':json.loads(r['detail'])['message'],'at':r['effective'],'written':r['written']} for r in db.execute(
                 "SELECT * FROM timer_event WHERE kind IN ('due','reminder') ORDER BY id DESC LIMIT 20")]
-            return dict(active=describe(db,active(db),now),now=now,notices=notices)
+            return dict(active=describe(db,active(db),now),now=now,notices=notices,native_sound=os.getenv('ZHIJI_NATIVE_SOUND')=='1')
         return transact(snapshot)
     @router.post('/tasks/{tid}/action')
     def action(tid:int,cmd:Action):

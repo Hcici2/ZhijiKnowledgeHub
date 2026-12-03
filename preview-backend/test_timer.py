@@ -1,11 +1,12 @@
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 from fastapi import HTTPException
-from timer import Action, Correction, active, apply, correct, describe, migrate, reconcile, stats
+from timer import Action, Correction, active, apply, correct, describe, migrate, reconcile, stats, stamp
 
 
 class FocusClock(unittest.TestCase):
@@ -92,4 +93,19 @@ class FocusClock(unittest.TestCase):
         self.command('start')
         self.db.execute("UPDATE records SET deleted_at='trash' WHERE id=1")
         self.assertIsNone(active(self.db))
+
+    def test_same_boot_uses_elapsed_time_after_crash_and_clock_adjustment(self):
+        with patch('timer.BOOT','synthetic-boot'), patch('timer.elapsed',return_value=100):
+            self.command('start',seconds=300)
+        self.db.commit()
+        self.db.close()
+        self.open()
+        with patch('timer.BOOT','synthetic-boot'), patch('timer.elapsed',return_value=250), patch('timer.time.time',return_value=self.t-7200):
+            self.assertEqual(stamp(self.db),self.t+150)
+            reconcile(self.db,stamp(self.db),self.t-7200)
+            self.assertIsNotNone(active(self.db))
+        with patch('timer.BOOT','synthetic-boot'), patch('timer.elapsed',return_value=450):
+            reconcile(self.db,stamp(self.db),self.t+9000)
+            e=self.db.execute("SELECT effective,written FROM timer_event WHERE kind='due'").fetchone()
+            self.assertEqual(tuple(e),(self.t+300,self.t+9000))
 
