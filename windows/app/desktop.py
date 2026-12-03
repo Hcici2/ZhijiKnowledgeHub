@@ -14,7 +14,7 @@ import webbrowser
 from contextlib import contextmanager
 from urllib.request import build_opener, ProxyHandler
 
-VERSION = '0.2.0-n1.1'
+VERSION = '0.2.0-n1.2'
 SCHEMA = 1
 BUNDLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BUNDLE/'preview-backend'))

@@ -27,3 +27,20 @@ export function correctionText(raw:string) {
   const e=JSON.parse(raw)
   return localInput(e.before.start)+' — '+localInput(e.before.end)+' → '+localInput(e.after.start)+' — '+localInput(e.after.end)+' · '+e.after.reason
 }
+
+/** Seconds originate from the server snapshot. The monotonic sample is only used
+ * to interpolate a running interval between snapshots. All three views use this. */
+export function timerDisplay(run: Run, extrapolated: number, now: number) {
+  const target = run.seconds
+  const interpolation = run.state === 'running' && Number.isFinite(extrapolated) ? Math.floor(extrapolated) : 0
+  const measured = Math.max(0, run.work, interpolation)
+  const work = target !== null && run.state === 'running' && run.policy !== 'continue'
+    ? Math.min(measured, target) : measured
+  const remaining = target === null ? null : Math.max(0, target - work)
+  const overtime = target === null ? 0 : Math.max(0, work - target)
+  const percent = target === null ? null : Math.min(100, Math.floor(100 * work / target))
+  const eta = run.state === 'running' && remaining !== null && remaining > 0 ? now + remaining : null
+  return {work, remaining, overtime, percent, eta}
+}
+
+export type TimerDisplay = ReturnType<typeof timerDisplay>

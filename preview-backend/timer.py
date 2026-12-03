@@ -257,11 +257,11 @@ def timer_router(get_db,auth):
     @router.get('/tasks/{tid}')
     def history(tid:int):
         def read(db,now):
-            task(db,tid)
+            current_task=task(db,tid)
             runs=[describe(db,r,now) for r in db.execute('SELECT r.*,t.title FROM timer_run r JOIN note_tasks t ON t.id=r.task_id WHERE task_id=? ORDER BY start DESC,r.rowid DESC',(tid,))]
             plan=db.execute('SELECT start,end,remind FROM timer_task WHERE task_id=?',(tid,)).fetchone()
-            events=[dict(r) for r in db.execute('SELECT kind,effective,written,detail FROM timer_event WHERE task_id=? ORDER BY id DESC',(tid,))]
-            return dict(runs=runs,plan=dict(plan) if plan else None,events=events,now=now)
+            events=[dict(r) for r in db.execute('SELECT run_id,kind,effective,written,detail FROM timer_event WHERE task_id=? ORDER BY id DESC',(tid,))]
+            return dict(completed_at=current_task['completed_at'],runs=runs,plan=dict(plan) if plan else None,events=events,now=now)
         return transact(read)
     @router.put('/tasks/{tid}/plan')
     def plan(tid:int,p:Plan):

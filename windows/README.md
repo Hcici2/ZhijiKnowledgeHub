@@ -1,6 +1,6 @@
 # 知己 N1 · Windows x64 隔离验收
 
-当前应用版本为 `0.2.0-n1.1`，SQLite 结构版本为 `1`。N1 使用已有的 Vue 应用和同源 FastAPI，操作系统默认浏览器承载独立本地服务。安装器采用 Windows 自带的 .NET Framework 桌面组件，普通用户安装，无需安装 Python、Node.js 或 WebView2。请先在测试环境验收。
+当前应用版本为 `0.2.0-n1.2`，SQLite 结构版本为 `1`。N1 使用已有的 Vue 应用和同源 FastAPI，操作系统默认浏览器承载独立本地服务。安装器采用 Windows 自带的 .NET Framework 桌面组件，普通用户安装，无需安装 Python、Node.js 或 WebView2。请先在测试环境验收。
 
 ## 使用
 

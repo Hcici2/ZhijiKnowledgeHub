@@ -1,5 +1,6 @@
 
 <script setup lang="ts">
+import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
 import TimerStats from "./components/TimerStats.vue"
 
@@ -3362,7 +3363,7 @@ async function changeTask(task: NoteTask, remove = false) {
       body: JSON.stringify({ completed: !task.completed_at })
     })
     if (!response.ok) throw new Error()
-    await refreshTaskViews(task.record_id)
+    await Promise.all([refreshTaskViews(task.record_id), timerHub.value?.refresh()])
   } catch {
     if (authState.value === 'ready') {
       if (activeView.value === 'tasks') taskPageError.value = '更新待办失败，请重试。'
@@ -3508,7 +3509,7 @@ onUnmounted(() => {
 
           <section id="settings-overview" class="settings-section" v-show="settingsGroup === '数据概览'">
             <h2>数据概览</h2>
-            <p class="section-description">知己 0.2.0-n1.1 · 资料库版本 1</p>
+            <p class="section-description">知己 0.2.0-n1.2 · 资料库版本 1</p>
             <dl v-if="settingsOverview" class="settings-counts">
               <div><dt>知识库记录</dt><dd>{{ settingsOverview.active }}</dd></div>
               <div><dt>待整理</dt><dd>{{ settingsOverview.inbox }}</dd></div>
@@ -3817,12 +3818,14 @@ onUnmounted(() => {
                 </span>
                 <button type="button" class="note-toolbar-text task-source" :title="task.record_title" @click="openTaskSource(task)">{{ task.record_title }}</button>
                 <div class="task-actions">
-                <button v-if="!task.completed_at" type="button" class="note-toolbar-text" :disabled="timerHub?.busy" @click="timerHub?.action(task.id,timerHub.active?.task_id===task.id?(timerHub.active.state==='paused'?'resume':'pause'):'start')">{{timerHub?.active?.task_id===task.id?(timerHub.active.state==='paused'?'继续':'暂停'):'开始'}}</button>
-                <button type="button" class="note-toolbar-text" @click="timerHub?.open(task.id,task.title,!!task.completed_at)">时间详情</button>
+                <button v-if="!task.completed_at && timerHub?.active?.task_id!==task.id" type="button" class="note-toolbar-text" :disabled="timerHub?.busy" @click="timerHub?.action(task.id,'start')">开始</button>
+                <button v-if="timerHub?.active?.task_id!==task.id" type="button" class="note-toolbar-text" @click="timerHub?.open(task.id,task.title,!!task.completed_at)">时间详情</button>
                 <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy" @click="startTaskEdit(task)">编辑 / 改期</button>
                 <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy || editingTaskId === task.id"
                   @click="changeTask(task, true)">移除</button></div>
               </div>
+              <FocusControls v-if="timerHub?.active?.task_id===task.id && timerHub.display" variant="row" :run="timerHub.active" :display="timerHub.display" :busy="timerHub.busy"
+                @action="verb=>timerHub?.action(task.id,verb)" @details="timerHub?.open(task.id,task.title)" />
               <TaskEditor v-if="editingTaskId === task.id" :key="task.id" :task="task" :busy="activeTaskRequests.has(task.id)" :error="taskEditError" @save="saveTaskDetails(task, $event)" @cancel="editingTaskId = null" />
             </li>
           </ul></section></div>
@@ -4201,7 +4204,7 @@ onUnmounted(() => {
       <dialog ref="captureDialog" class="links-dialog compose-dialog document-compose" :class="{ 'focus-writing': writingFocus === 'capture' }" @close="writingFocus = null" :style="captureWindowWidth ? { width: 'min(' + captureWindowWidth + 'px, calc(100% - 24px))' } : undefined" aria-labelledby="compose-heading" @cancel="preventClosingCapture"
         @pointerdown="trackBackdropPress" @click="dismissBackdrop($event, 'capture')">
         <div class="links-toolbar">
-          <h2 id="compose-heading">{{ templateEditing ? '模板编辑' : '新建笔记' }}</h2>
+          <h2 id="compose-heading">{{ templateEditing ? '模板编辑' : '新建笔记' }}</h2><button v-if="timerHub?.active" type="button" class="modal-focus-entry" :aria-label="'打开当前计时：'+timerHub.active.title" @click="timerHub.open(timerHub.active.task_id,timerHub.active.title)">当前计时</button>
           <button v-if="!templateEditing" type="button" class="note-toolbar-text focus-toggle" :aria-pressed="writingFocus === 'capture'" @click="writingFocus = writingFocus === 'capture' ? null : 'capture'"><AppIcon name="focus" :size="16" />{{ writingFocus === 'capture' ? '退出专注' : '专注写作' }}</button>
           <form method="dialog">
             <button class="note-icon-button note-close" aria-label="关闭新建笔记" title="关闭" :disabled="captureBusy || templateBusy"><AppIcon name="close" /></button>
@@ -4280,7 +4283,7 @@ onUnmounted(() => {
         :style="reviewWindowWidth ? { width: 'min(' + reviewWindowWidth + 'px, calc(100% - 24px))' } : undefined"
         @cancel="dailyReviewBusy && $event.preventDefault()">
         <div class="links-toolbar">
-          <div><h2 id="daily-review-heading">每日回顾</h2><p class="section-description" aria-live="polite">{{ selectedDay }} · {{ selectedDayLabel }}</p></div>
+          <div><h2 id="daily-review-heading">每日回顾</h2><button v-if="timerHub?.active" type="button" class="modal-focus-entry" :aria-label="'打开当前计时：'+timerHub.active.title" @click="timerHub.open(timerHub.active.task_id,timerHub.active.title)">当前计时</button><p class="section-description" aria-live="polite">{{ selectedDay }} · {{ selectedDayLabel }}</p></div>
           <form method="dialog">
             <button class="note-icon-button note-close" aria-label="关闭每日回顾" :disabled="dailyReviewBusy"><AppIcon name="close" /></button>
           </form>
@@ -4353,7 +4356,7 @@ onUnmounted(() => {
       <dialog ref="historyDialog" class="links-dialog" aria-labelledby="history-heading" @close="clearHistory" @cancel="historyBusy && $event.preventDefault()"
         @pointerdown="trackBackdropPress" @click="dismissBackdrop($event, 'history')">
         <div class="links-toolbar">
-          <h2 id="history-heading">历史版本</h2>
+          <h2 id="history-heading">历史版本</h2><button v-if="timerHub?.active" type="button" class="modal-focus-entry" :aria-label="'打开当前计时：'+timerHub.active.title" @click="timerHub.open(timerHub.active.task_id,timerHub.active.title)">当前计时</button>
           <form method="dialog"><button class="search-clear">关闭</button></form>
         </div>
         <p v-if="historyLoading" role="status">正在读取历史版本…</p>
@@ -4391,7 +4394,7 @@ onUnmounted(() => {
         <div class="note-reader-toolbar">
           <button v-if="previousLinkIds.length && editingId === null" type="button" class="note-toolbar-text"
             :disabled="linkLoading" aria-label="返回上条" @click="goBackInLinks">{{ compactReaderToolbar ? '‹' : '‹ 返回上条' }}</button>
-          <h2 id="links-heading">{{ editingId === null ? '笔记详情' : '编辑笔记' }}</h2>
+          <h2 id="links-heading">{{ editingId === null ? '笔记详情' : '编辑笔记' }}</h2><button v-if="timerHub?.active" type="button" class="modal-focus-entry" :aria-label="'打开当前计时：'+timerHub.active.title" @click="timerHub.open(timerHub.active.task_id,timerHub.active.title)">当前计时</button>
           <div v-if="linkedRecord && editingId === null" class="note-reader-tools">
             <button type="button" class="note-icon-button" aria-label="查找正文" title="查找正文" :aria-expanded="readerFindOpen" @click="showReaderFind"><AppIcon name="search" :size="18" /></button>
             <button ref="readerActionsTrigger" type="button" class="note-icon-button"
