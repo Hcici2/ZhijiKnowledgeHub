@@ -189,7 +189,7 @@
 .modal-focus-entry:focus-visible{outline:2px solid var(--zh-focus);outline-offset:2px}
 @container(min-width: 980px){
   .workspace-heading:has(.focus-strip) :deep(.focus-strip){position:absolute;top:0;left:48px;bottom:0;z-index:1;max-width:calc(100% - 348px);border-bottom:0}
-  .workspace-heading:has(.focus-strip) .topbar{justify-content:flex-end}
+  .workspace-heading:has(.focus-strip) .topbar{justify-content:flex-end;z-index:0}
   .workspace-heading:has(.focus-strip) .topbar .breadcrumb{visibility:hidden;margin-right:auto}
   .workspace-heading:has(.focus-strip) .breadcrumb .sidebar-toggle{visibility:visible}
 }

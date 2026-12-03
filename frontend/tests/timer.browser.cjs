@@ -35,7 +35,19 @@ async function run() {
     await row.getByRole('button',{name:'开始',exact:true}).click()
     const strip=p.locator('.focus-strip')
     await strip.getByText(label,{exact:true}).waitFor()
+    for (const width of [1440, 1280, 768, 390]) {
+      await p.setViewportSize({width, height: 844})
+      const pause = strip.getByRole('button', {name: '暂停', exact: true})
+      await pause.click({trial: true})
+    }
+    await p.setViewportSize({width: 1280, height: 800})
     await p.reload()
+    await p.route('**/api/timer/tasks/*/action', route => route.fulfill({
+      status: 503, contentType: 'application/json', body: JSON.stringify({detail:'验收模拟暂不可用'})
+    }), {times: 1})
+    await strip.getByRole('button',{name:'暂停',exact:true}).click()
+    await p.getByRole('status').filter({hasText:'验收模拟暂不可用'}).waitFor()
+    assert.equal((await api('timer')).active.state, 'running')
     await strip.getByRole('button',{name:'暂停',exact:true}).click()
     await strip.getByRole('button',{name:'继续',exact:true}).click()
     await strip.getByText(label,{exact:true}).click()
