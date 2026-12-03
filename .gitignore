@@ -32,3 +32,5 @@
 **/__pycache__/
 **/node_modules/
 **/dist/
+!/preview-backend/timer.py
+!/preview-backend/test_timer.py

@@ -1,5 +1,7 @@
 
 <script setup lang="ts">
+import TimerHub from "./components/TimerHub.vue"
+import TimerStats from "./components/TimerStats.vue"
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { siteDomain, taskSection, taskSections } from './modulePresentation'
@@ -205,6 +207,12 @@ function showLogin() {
   authState.value = 'login'
 }
 
+const timerHub = ref<InstanceType<typeof TimerHub>>()
+const timerRevision = ref(0)
+function timerChanged() {
+  timerRevision.value++
+  if (activeView.value === "tasks") void loadTasks()
+}
 async function recordsRequest(url: string, options?: RequestInit) {
   const response = await fetch(url, options)
   if (response.status === 401) {
@@ -3455,6 +3463,7 @@ onUnmounted(() => {
 
     <!-- 右侧主工作区 -->
     <main class="main-area">
+      <div class="workspace-heading"><TimerHub ref="timerHub" :request="recordsRequest" @change="timerChanged" />
       <header class="topbar">
         <div class="breadcrumb">
           <button type="button" class="note-icon-button sidebar-toggle" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'"
@@ -3473,7 +3482,7 @@ onUnmounted(() => {
           <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">退出登录</button>
           </div>
         </div>
-      </header>
+      </header></div>
 
       <div class="content" :class="{ 'split-content': splitReader }">
         <form v-if="changingPassword" class="auth-card password-form" @submit.prevent="authAction('password')">
@@ -3784,6 +3793,7 @@ onUnmounted(() => {
           <p class="section-description">显示 {{ displayedTasks.length }} 项 · 时间按本机时区显示</p>
           <p v-if="tasksLoading" class="section-description" role="status">正在读取待办…</p>
           <p v-if="tasksLoadError || taskPageError" class="search-error" role="alert">{{ tasksLoadError || taskPageError }}</p>
+          <TimerStats :request="recordsRequest" :day="todayKey" :revision="timerRevision" />
           <div class="workspace-scroll-region" role="region" aria-label="待办列表" tabindex="0">
           <div v-if="displayedTasks.length && !tasksLoadError" class="task-groups">
           <section v-for="group in taskGroups" :key="group.label" class="task-group">
@@ -3805,6 +3815,8 @@ onUnmounted(() => {
                 </span>
                 <button type="button" class="note-toolbar-text task-source" :title="task.record_title" @click="openTaskSource(task)">{{ task.record_title }}</button>
                 <div class="task-actions">
+                <button v-if="!task.completed_at" type="button" class="note-toolbar-text" :disabled="timerHub?.busy" @click="timerHub?.action(task.id,timerHub.active?.task_id===task.id?(timerHub.active.state==='paused'?'resume':'pause'):'start')">{{timerHub?.active?.task_id===task.id?(timerHub.active.state==='paused'?'继续':'暂停'):'开始'}}</button>
+                <button type="button" class="note-toolbar-text" @click="timerHub?.open(task.id,task.title,!!task.completed_at)">时间详情</button>
                 <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy" @click="startTaskEdit(task)">编辑 / 改期</button>
                 <button type="button" class="note-toolbar-text" :disabled="activeTaskRequests.has(task.id) || taskBatchBusy || editingTaskId === task.id"
                   @click="changeTask(task, true)">移除</button></div>
@@ -4271,6 +4283,7 @@ onUnmounted(() => {
             <button class="note-icon-button note-close" aria-label="关闭每日回顾" :disabled="dailyReviewBusy"><AppIcon name="close" /></button>
           </form>
         </div>
+        <TimerStats v-if="selectedDay" :request="recordsRequest" :day="selectedDay" :revision="timerRevision" review @open="id=>{reviewDialog?.close();openSourceNote(id)}" />
         <nav class="review-day-navigation" aria-label="浏览其他日期的回顾">
           <button type="button" class="search-clear" :disabled="dailyReviewBusy || selectedDay === '0001-01-01'" @click="browseDailyReview(-1)">‹ 前一天</button>
           <button type="button" class="search-clear" :disabled="dailyReviewBusy || selectedDay === todayKey" @click="browseDailyReview(0)">回到今天</button>

@@ -21,7 +21,7 @@ class ReleaseSmokeTest(unittest.TestCase):
             isolated = Path(folder)
             backend = isolated / 'preview-backend'
             backend.mkdir()
-            for name in ('main.py', 'local_auth.py', 'record_export.py', 'excel_export.py', 'attachments.py'):
+            for name in ('main.py', 'local_auth.py', 'record_export.py', 'excel_export.py', 'attachments.py', 'timer.py'):
                 shutil.copy2(source / name, backend)
             shutil.copytree(dist, isolated / 'frontend' / 'dist')
             log_path = isolated / 'server.log'

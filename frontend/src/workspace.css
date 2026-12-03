@@ -93,7 +93,7 @@
   .app-shell .sidebar .nav-item, .app-shell .sidebar .brand { justify-content: center; padding-inline: 0; }
 }
 
-.core-reading .main-area { height: 100dvh; display: grid; grid-template-rows: var(--zh-toolbar) minmax(0,1fr); }
+.core-reading .main-area { height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr); }
 .core-reading .split-content { width: 100%; max-width: none; height: 100%; margin: 0; padding: 0; min-height: 0; }
 .note-workspace.core-split {
   grid-template-columns: clamp(280px, var(--library-pane-width, var(--zh-list-width)), 47%) 7px minmax(0,1fr);

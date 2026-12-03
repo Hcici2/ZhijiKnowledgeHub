@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from local_auth import build_auth
 from attachments import init_attachments, attach_files, attachment_router
+from timer import migrate as migrate_timer, reconcile, stamp, timer_router
 from record_export import render_export
 from pydantic import BaseModel, Field
 
@@ -35,11 +36,28 @@ async def lifespan(app):
                 logging.getLogger(__name__).exception("Unable to clean expired trash")
             await asyncio.sleep(3600)
 
+    def tick():
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            reconcile(conn, stamp())
+
+    async def maintain_timers():
+        while True:
+            try:
+                await asyncio.to_thread(tick)
+            except sqlite3.Error:
+                logging.getLogger(__name__).exception("Unable to reconcile focus timer")
+            await asyncio.sleep(1)
+
+    clock = asyncio.create_task(maintain_timers())
     cleanup = asyncio.create_task(maintain_trash())
     try:
         yield
     finally:
         cleanup.cancel()
+        clock.cancel()
+        with suppress(asyncio.CancelledError):
+            await clock
         with suppress(asyncio.CancelledError):
             await cleanup
 
@@ -100,10 +118,11 @@ def init_db():
     if DB_PATH.exists():
         with closing(sqlite3.connect(DB_PATH)) as source:
             columns = {row[1] for row in source.execute("PRAGMA table_info(note_tasks)")}
-            if columns and not {"due_time", "priority"}.issubset(columns):
+            timer_installed = source.execute("SELECT 1 FROM sqlite_master WHERE name='timer_run'").fetchone()
+            if columns and (not {"due_time", "priority"}.issubset(columns) or not timer_installed):
                 backup_dir = DB_PATH.parent / "backups"
                 backup_dir.mkdir(exist_ok=True)
-                backup_path = backup_dir / ("before-task-planning-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".db")
+                backup_path = backup_dir / ("before-task-timer-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".db")
                 with closing(sqlite3.connect(backup_path)) as target:
                     source.backup(target)
     conn = sqlite3.connect(DB_PATH)
@@ -248,6 +267,8 @@ def init_db():
                 WHERE updated_at = ''
             """)
 
+            migrate_timer(conn)
+
         if added_columns:
             print(
                 "数据库升级成功，新增字段："
@@ -311,6 +332,7 @@ def get_db():
 
 
 app.include_router(attachment_router(get_db, require_session, DATA_DIR, DB_PATH))
+app.include_router(timer_router(get_db, require_session))
 
 
 

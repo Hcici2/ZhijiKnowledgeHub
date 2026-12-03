@@ -10,7 +10,7 @@ class AttachmentTest(unittest.TestCase):
     def test_attachment_lifecycle_and_backup(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(__file__).resolve().parent
-            for name in ('main.py', 'local_auth.py', 'record_export.py', 'excel_export.py', 'attachments.py'):
+            for name in ('main.py', 'local_auth.py', 'record_export.py', 'excel_export.py', 'attachments.py', 'timer.py'):
                 shutil.copy2(source / name, folder)
             program = r'''
 import sqlite3
