@@ -25,7 +25,7 @@ internal sealed class UpgradePanel:Form {
         check.Checked=prefs.check;download.Checked=prefs.download;
         Controls.Add(log);Controls.Add(actions);Controls.Add(progress);Controls.Add(status);
         var heading=new Label{Text="知己   "+Product.Version, Dock=DockStyle.Top,Height=46,Font=new Font(SystemFonts.MessageBoxFont.FontFamily,16)};Controls.Add(heading);
-        log.Text="新版本安装前会备份资料。升级中断后重新运行同一可信安装包恢复。个人资料和安装文件分别保存。";
+        log.Text="新版本安装前会备份资料。升级中断后重新打开知己恢复。个人资料和安装文件分别保存。";
         Button("检查更新",async()=>{offline=null;await Check();});
         Button("选离线更新清单",async()=>{using(var d=new OpenFileDialog{Filter="签名更新清单|*.p7m"})if(d.ShowDialog(this)==DialogResult.OK){offline=d.FileName;await Check();}});
         Button("下载或重试",Download);Button("安装更新",async()=>{using(var f=updater.OpenVerified())await install(f,Report);});
@@ -43,7 +43,7 @@ internal sealed class UpgradePanel:Form {
     async Task Run(Func<Task> fn){if(busy)return;busy=true;actions.Enabled=false;try{await fn();}catch(Exception e){Report("未完成："+e.Message);}finally{busy=false;actions.Enabled=true;}}
     void Button(string text,Func<Task> fn){var b=new Button{Text=text,AutoSize=true};b.Click+=async(s,e)=>await Run(fn);actions.Controls.Add(b);}
     async Task Check(){Report("正在核实正式版本及发布签名…");updater.release=null;await updater.Check(offline);
-        var r=updater.release;log.Text=r.version+"  ·  "+r.size.ToString("N0")+" 字节\r\n\r\n"+r.notes;Report("发布者签名已验证");if(download.Checked)await Download();}
+        var r=updater.release;if(r==null){log.Text="当前版本 "+Product.Version;Report("当前已是最新版本");return;}log.Text=r.version+"  ·  "+r.size.ToString("N0")+" 字节\r\n\r\n"+r.notes;Report("发布者签名已验证");if(download.Checked)await Download();}
     async Task Download(){progress.Value=0;await updater.Download(offline,n=>{progress.Value=(int)(100*n/updater.release.size);Report("下载 "+progress.Value+"%");});Report("安装包已校验，可以稍后安装");}
     protected override void Dispose(bool disposing){if(disposing)timer.Dispose();base.Dispose(disposing);}
 }

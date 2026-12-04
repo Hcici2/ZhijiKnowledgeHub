@@ -14,6 +14,10 @@ def build_shell(staging, version, cert, isolated_only):
     if sha256(sdk.read_bytes()).hexdigest() != SDK_SHA:
         raise ValueError('WebView2 SDK hash mismatch')
     pin = sha256(cert.read_bytes()).hexdigest()
+    if not isolated_only:
+        approved = HERE/'publisher.sha256'
+        if not approved.is_file() or approved.read_text().strip().lower()!=pin:
+            raise ValueError('正式构建需要经审查的 windows/publisher.sha256，与长期发布证书一致')
     dest = staging/'shell'
     dest.mkdir()
     with ZipFile(sdk) as z:

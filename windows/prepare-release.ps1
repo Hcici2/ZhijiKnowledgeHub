@@ -17,6 +17,8 @@ $signer=$cms.SignerInfos[0]
 if($signer.DigestAlgorithm.Value -ne '2.16.840.1.101.3.4.2.1'){throw '签名摘要不匹配'}
 $fp=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($signer.Certificate.RawData))
 if($fp -ne $PublisherFingerprint -or $signer.Certificate.Subject -match 'Zhiji Disposable QA'){throw '必须使用已确认的正式发布证书'}
+$approvedPin=(Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'publisher.sha256')).Trim()
+if($fp -ne $approvedPin){throw '签名与正式构建信任根不一致'}
 $cms.CheckSignature($true)
 $m=[Text.Encoding]::UTF8.GetString($cms.ContentInfo.Content)|ConvertFrom-Json
 if($m.version -notmatch '^\d+\.\d+\.\d+$' -or !$m.notes -or $m.size -ne $exe.Length -or $m.sha256 -ne (Get-FileHash $exe.FullName).Hash){throw '安装包与版本声明不符'}

@@ -44,22 +44,42 @@ internal sealed class Updater {
         cms.CheckSignature(true);
         var info=new JavaScriptSerializer().Deserialize<ReleaseInfo>(Encoding.UTF8.GetString(cms.ContentInfo.Content));
         Version version;
-        if(info==null || !Version.TryParse(info.version,out version) || version<=new Version(Product.Version) ||
+        if(info==null || !Version.TryParse(info.version,out version) ||
            info.size<=0 || info.size>536870912 || !System.Text.RegularExpressions.Regex.IsMatch(info.sha256??"","^[0-9a-f]{64}$"))
             throw new InvalidDataException("没有适用的新版本，或版本信息无效");
         return info;
+    }
+    private sealed class ReleaseTag { public string tag_name {get;set;} }
+    async Task<bool> LegacyFeedIsCurrent() {
+        // Older public releases predate signed update assets. A newer missing asset is a publishing error.
+        using(var request=new HttpRequestMessage(HttpMethod.Get,"https://api.github.com/repos/Hcici2/ZhijiKnowledgeHub/releases/latest")){
+            request.Headers.UserAgent.ParseAdd("Zhiji-Desktop/"+Product.Version);
+            using(var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead)){
+                response.EnsureSuccessStatusCode();
+                using(var input=await response.Content.ReadAsStreamAsync())
+                using(var buffer=new MemoryStream()){
+                    await Copy(input,buffer,262144,null);
+                    var tag=new JavaScriptSerializer().Deserialize<ReleaseTag>(Encoding.UTF8.GetString(buffer.ToArray()));
+                    Version published;
+                    return tag!=null && Version.TryParse((tag.tag_name??"").TrimStart('v'),out published) && published<=new Version(Product.Version);
+                }
+            }
+        }
     }
     internal async Task Check(string offline) {
         byte[] bytes;
         if(offline!=null) bytes=File.ReadAllBytes(offline);
         else {
             using(var response=await http.GetAsync(Feed+"zhiji-release.p7m",HttpCompletionOption.ResponseHeadersRead)){
+                if(response.StatusCode==HttpStatusCode.NotFound && await LegacyFeedIsCurrent()){release=null;return;}
                 response.EnsureSuccessStatusCode();
                 using(var input=await response.Content.ReadAsStreamAsync())
                 using(var buf=new MemoryStream()){await Copy(input,buf,262144,null);bytes=buf.ToArray();}
             }
         }
-        release=Verify(bytes);
+        var verified=Verify(bytes);
+        release=new Version(verified.version)>new Version(Product.Version)?verified:null;
+        if(release==null)return;
         string temp=Path.Combine(cache,"release.tmp"); File.WriteAllBytes(temp,bytes);
         Replace(temp,Path.Combine(cache,"release.p7m"));
     }
@@ -88,6 +108,7 @@ internal sealed class Updater {
     static void ValidateFile(FileStream f,ReleaseInfo r){if(f.Length!=r.size || Hash(f)!=r.sha256)throw new InvalidDataException("安装包大小或 SHA-256 不符");}
     internal FileStream OpenVerified(){
         var r=Verify(File.ReadAllBytes(Path.Combine(cache,"release.p7m")));
+        if(new Version(r.version)<=new Version(Product.Version))throw new InvalidDataException("当前已是最新版本");
         var f=File.Open(Path.Combine(cache,Package),FileMode.Open,FileAccess.Read,FileShare.Read);
         try{ValidateFile(f,r);return f;}catch{f.Dispose();throw;}
     }

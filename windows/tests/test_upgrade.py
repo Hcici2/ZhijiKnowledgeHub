@@ -14,7 +14,7 @@ def run(out):
     here=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix='zhiji-cross-version-') as tmp:
         root=Path(tmp); data=root/'profile/data'; prog=root/'program'
-        env=dict(os.environ,ZHIJI_N1_SANDBOX=tmp)
+        env=dict(os.environ,ZHIJI_N1_SANDBOX=tmp,ZH_TEST_PORT='19766')
         versions=[out/'v1/Zhiji-Setup-x64.exe',out/'v2/Zhiji-Setup-x64.exe']
         def install(index,*args,failure=False,injection=''):
             p=subprocess.run([str(versions[index]),'--isolated',tmp,*args],env=dict(env,ZH_TEST_FAIL=injection),capture_output=True,timeout=120)
@@ -24,12 +24,12 @@ def run(out):
             bundle=prog/'versions'/generation()
             subprocess.run([str(bundle/'runtime/python.exe'),'-B',str(bundle/'app/desktop.py'),action,'--headless'],env=env,check=True,timeout=30)
             if action=='stop': time.sleep(.6)
-        url='http://127.0.0.1:18766'
+        url='http://127.0.0.1:19766'
         client=build_opener(ProxyHandler({}),HTTPCookieProcessor(CookieJar()))
         def api(route,method='GET',value=None):
             binary=isinstance(value,bytes)
             body=value if binary or value is None else json.dumps(value).encode()
-            with client.open(Request(url+'/api/'+route,method=method,data=body,headers={'Origin':url,'Content-Type':'application/octet-stream' if binary else 'application/json'}),timeout=6) as r:
+            with client.open(Request(url+'/api/'+route,method=method,data=body,headers={'Origin':'http://127.0.0.1:18766','Content-Type':'application/octet-stream' if binary else 'application/json'}),timeout=6) as r:
                 return json.load(r) if r.headers.get_content_type()=='application/json' else r.read()
         install(0);v1=generation()
         assert [f.name for f in (root/'Desktop').glob('*.lnk')]==['知己.lnk']
@@ -64,17 +64,40 @@ def run(out):
         with closing(sqlite3.connect(data/'zhiji.db')) as c:c.execute('DROP TRIGGER block_migration');c.commit()
         install(1,failure=True,injection='before-publish')
         assert generation()==v1 and before==snapshot()
-        install(1,failure=True,injection='crash-after-data')
-        assert (root/'profile/runtime/upgrade-pending/before.json').exists()
-        install(0)
-        assert not (root/'profile/runtime/upgrade-pending/before.json').exists() and before==snapshot()
+        for injection in ('startup','health','crash-after-data','crash-after-pointer'):
+            install(1,failure=True,injection=injection)
+            if injection.startswith('crash'):
+                assert (root/'profile/runtime/upgrade-pending/before.json').exists()
+                subprocess.run(['cscript','//nologo',str(prog/'launch.vbs'),'/repair-only'],env=env,check=True,timeout=30)
+            assert generation()==v1 and not (root/'profile/runtime/upgrade-pending/before.json').exists()
+            assert before==snapshot()
+            print('PASS original program and data after',injection,flush=True)
         pin=sha256((out/'test.cer').read_bytes()).hexdigest()
         product=root/'Product.cs';product.write_text('internal class Product{internal const string Version="0.3.0", Pin="'+pin+'";}')
         test=root/'verify.exe'
         subprocess.run([str(Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),'/nologo','/r:System.Security.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll','/out:'+str(test),str(product),str(here/'shell/Updater.cs'),str(here/'tests/VerifyTest.cs')],check=True)
-        subprocess.run([str(test),str(root/'profile'),str(out/'v2/zhiji-release.p7m'),str(out/'v1/zhiji-release.p7m')],check=True)
+        from https_fixture import release_server
+        with release_server(root,out/'v2') as endpoint:
+            subprocess.run([str(test),str(root/'profile'),str(out/'v2/zhiji-release.p7m'),str(out/'v1/zhiji-release.p7m'),*endpoint],check=True)
         versions[1]=root/'profile/updates/Zhiji-Setup-x64.exe'
+        original=next((data/'attachments').glob('*'+files[0][0]+'*'))
+        good=original.read_bytes()
+        original.write_bytes(bytes([good[0]^1])+good[1:])
+        install(1,failure=True)
+        original.unlink()
+        install(1,failure=True)
+        with closing(sqlite3.connect(data/'zhiji.db')) as c:
+            c.row_factory=sqlite3.Row
+            identity=dict(c.execute('select id,record_id,name,size from attachments where id=?',(files[0][0],)).fetchone())
+        approvals=root/'profile/config/missing-originals.json'
+        approvals.write_text(json.dumps([dict(attachment=identity,reason='isolated QA',confirmed_at='2026-12-05')]))
+        install(1,failure=True,injection='health')
+        backup=max((root/'profile/backups').glob('*.zip'),key=lambda p:p.stat().st_mtime_ns)
+        with ZipFile(backup) as z: assert json.loads(z.read('attachment-integrity.json'))['missing'][0]['attachment']==identity
+        original.write_bytes(good)
         install(1,'--apply-update')
+        assert json.loads(approvals.read_text())==[]
+        print('PASS changed original refused, new loss refused, acknowledged loss recorded and restored exception retired')
         assert generation().startswith('0.3.1-') and before==snapshot() and account==(data/'account.sqlite3').read_bytes()
         assert json.loads(settings.read_text())['check']
         install(0,failure=True)
