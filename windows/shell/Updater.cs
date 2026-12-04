@@ -20,6 +20,8 @@ internal sealed class ReleaseInfo {
 internal sealed class Updater {
     internal const string Feed="https://github.com/Hcici2/ZhijiKnowledgeHub/releases/latest/download/";
     internal const string Package="Zhiji-Setup-x64.exe";
+    // The framework compiler targets legacy defaults. GitHub Releases requires modern TLS.
+    static Updater(){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
     static readonly HttpClient transport=new HttpClient { Timeout=TimeSpan.FromMinutes(4) };
     readonly HttpClient http;
     internal readonly string cache;

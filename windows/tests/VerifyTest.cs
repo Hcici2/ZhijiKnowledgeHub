@@ -51,7 +51,6 @@ internal static class VerifyTest {
         if(File.Exists(Path.Combine(u.cache,"download.partial")))return 3;
         using(var f=u.OpenVerified())Console.WriteLine("PASS pinned signature, version, digest, interrupted transfer, retry and cache preservation");
         if(a.Length==5){
-            System.Net.ServicePointManager.SecurityProtocol=System.Net.SecurityProtocolType.Tls12;
             System.Net.ServicePointManager.ServerCertificateValidationCallback=(sender,cert,chain,errors)=>{
                 using(var bytes=new MemoryStream(cert.GetRawCertData()))return Updater.Hash(bytes)==a[4];
             };
