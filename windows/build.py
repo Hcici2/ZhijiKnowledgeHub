@@ -28,7 +28,10 @@ def runtime_packages():
             if req.marker is None or req.marker.evaluate({'extra':''}): pending.append(req.name)
     return found
 
-def build(output):
+def build(output, version, certificate, isolated_only):
+    from shell_build import build_shell
+    import re
+    if not re.fullmatch(r"(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)",version): raise ValueError("Invalid release version")
     if platform.machine().upper() not in ('AMD64','X86_64') or sys.version_info[:2]!=(3,13):
         raise RuntimeError('Requires x64 Windows CPython 3.13')
     dist=ROOT/'frontend/dist'
@@ -39,6 +42,7 @@ def build(output):
     sbom=[dict(name='CPython',version=platform.python_version(),license='PSF-2.0; bundled notices in runtime/LICENSE.txt',source='python.org',purpose='offline interpreter')]
     with tempfile.TemporaryDirectory() as folder:
         temp=Path(folder)
+        shell=build_shell(temp,version,certificate,isolated_only)
         payload=temp/'payload.zip'
         with ZipFile(payload,'w',ZIP_DEFLATED,compresslevel=5) as z:
             for p in [base/'python.exe',base/'pythonw.exe',base/'LICENSE.txt',*base.glob('*.dll')]:
@@ -65,6 +69,8 @@ def build(output):
                         written.add(dst)
             for name in ('main.py','timer.py','local_auth.py','attachments.py','record_export.py','excel_export.py'):
                 z.write(ROOT/'preview-backend'/name,'preview-backend/'+name)
+            z.writestr('app/version.txt',version)
+            for p in shell.iterdir(): z.write(p,'app/'+p.name)
             for p in (HERE/'app').iterdir():
                 if p.is_file(): z.write(p,'app/'+p.name)
             for p in dist.rglob('*'):
@@ -78,8 +84,8 @@ def build(output):
             z.writestr('licenses/dependencies.json',manifest)
         (output/'dependencies.json').write_text(manifest,encoding='utf-8')
         constants=temp/'Payload.cs'
-        constants.write_text('class Payload {public const string Hash="'+sha256(payload.read_bytes()).hexdigest().upper()+'";}')
-        exe=output/'Zhiji-N1-Setup-x64.exe'
+        constants.write_text('class Payload {public const bool IsolatedOnly=' + ('true' if isolated_only else 'false') + ';public const string Hash="'+sha256(payload.read_bytes()).hexdigest().upper()+'";}')
+        exe=output/'Zhiji-Setup-x64.exe'
         compiler=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         subprocess.run([str(compiler),'/nologo','/target:winexe','/platform:x64','/utf8output','/codepage:65001','/r:System.Windows.Forms.dll',
             '/r:System.IO.Compression.FileSystem.dll','/resource:'+str(payload)+',payload','/out:'+str(exe),str(constants),str(HERE/'Setup.cs')],check=True)
@@ -89,4 +95,8 @@ def build(output):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('output',type=Path)
-    build(parser.parse_args().output.resolve())
+    parser.add_argument('--version',required=True)
+    parser.add_argument('--certificate',type=Path,required=True,help='DER-encoded pinned release signing certificate')
+    parser.add_argument('--isolated-only',action='store_true')
+    args=parser.parse_args()
+    build(args.output.resolve(),args.version,args.certificate,args.isolated_only)
