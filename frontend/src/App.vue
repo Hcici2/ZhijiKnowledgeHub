@@ -128,7 +128,7 @@ const authState = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('load
 const password = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
-const settingsGroups = ['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全']
+const settingsGroups = ['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全','关于知己']
 const settingsGroup = ref('数据概览')
 const changingPassword = ref(false)
 const authBusy = ref(false)
@@ -3374,7 +3374,17 @@ async function changeTask(task: NoteTask, remove = false) {
   }
 }
 
+const nativeHost = typeof window === 'undefined' ? undefined : (window as Window & {chrome?:{webview?:{postMessage:(s:string)=>void}}}).chrome?.webview
+const desktopVersion = ref('')
 onMounted(() => {
+  if(nativeHost){
+    Object.assign(window, {
+      zhijiDesktopDirty: () => hasUnsavedDrafts() || captureBusy.value || isSavingEdit.value || attachmentUploadBusy.value || templateEditing.value || editingTaskId.value !== null,
+      zhijiDesktopTimer: () => !timerHub.value ? 'unknown' : timerHub.value.active ? 'active' : 'idle',
+      zhijiDesktopStop: () => { const hub=timerHub.value; if(hub?.active) void hub.action(hub.active.task_id,'stop') }
+    })
+    void fetch('/api/desktop/status').then(r=>r.json()).then(s=>{ desktopVersion.value=s.version }).catch(()=>{})
+  }
   taskClockTimer = setInterval(() => { taskClock.value = new Date() }, 30000)
   readerMedia = window.matchMedia('(min-width: 1180px)')
   compactReaderMedia = window.matchMedia('(max-width: 560px)')
@@ -3507,9 +3517,15 @@ onUnmounted(() => {
           </nav><div class="settings-panel">
 
 
+          <section v-if="settingsGroup === '关于知己'" class="settings-section">
+            <h2>关于知己</h2><p>知己 {{ desktopVersion }} · 本地知识工作台</p>
+            <template v-if="nativeHost"><button type="button" @click="nativeHost.postMessage('updates')">软件更新</button>
+            <button type="button" @click="nativeHost.postMessage('quit')">退出知己</button></template>
+            <p v-else>请在 Windows 桌面应用中管理软件更新。</p>
+          </section>
           <section id="settings-overview" class="settings-section" v-show="settingsGroup === '数据概览'">
             <h2>数据概览</h2>
-            <p class="section-description">知己 0.2.0-n1.2 · 资料库版本 1</p>
+            <p class="section-description">知己 {{ desktopVersion }} · 资料库版本 2</p>
             <dl v-if="settingsOverview" class="settings-counts">
               <div><dt>知识库记录</dt><dd>{{ settingsOverview.active }}</dd></div>
               <div><dt>待整理</dt><dd>{{ settingsOverview.inbox }}</dd></div>

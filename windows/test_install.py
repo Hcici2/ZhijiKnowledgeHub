@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='zh-n1-package-') as temp:
             assert legacy['title']=='旧版测试待办'
             with sqlite3.connect(profile/'data/zhiji.db') as c:
                 assert len(c.execute('SELECT uid FROM timer_task WHERE task_id=?',(legacy['id'],)).fetchone()[0])==32
-                assert c.execute('pragma user_version').fetchone()[0]==1
+                assert c.execute('pragma user_version').fetchone()[0]==2
             c.close()
         external=root/'custom-originals'
         api('/api/settings/attachment-storage','PUT',{'path':str(external)})

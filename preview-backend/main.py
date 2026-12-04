@@ -115,11 +115,19 @@ frontend_dist = BASE_DIR.parent / "frontend" / "dist"
 # ==============================
 
 
+SCHEMA_VERSION = 2
+
+def record_schema_migration(conn):
+    # A version-1 installer must refuse the database after a signed desktop upgrade.
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    conn.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)", (SCHEMA_VERSION,))
+    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
 def init_db():
     # Back up existing user data before the additive task scheduling migration.
     if DB_PATH.exists():
         with closing(sqlite3.connect(DB_PATH)) as source:
-            if source.execute("PRAGMA user_version").fetchone()[0] > 1:
+            if source.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
                 raise RuntimeError("资料库版本较新，请使用兼容的知己版本。")
             columns = {row[1] for row in source.execute("PRAGMA table_info(note_tasks)")}
             timer_installed = source.execute("SELECT 1 FROM sqlite_master WHERE name='timer_run'").fetchone()
@@ -133,6 +141,7 @@ def init_db():
 
     try:
         with conn:
+            conn.execute("BEGIN IMMEDIATE")
             # 第一次运行时创建基础数据表
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS records (
@@ -272,7 +281,7 @@ def init_db():
             """)
 
             migrate_timer(conn)
-            conn.execute("PRAGMA user_version=1")
+            record_schema_migration(conn)
 
         if added_columns:
             print(
