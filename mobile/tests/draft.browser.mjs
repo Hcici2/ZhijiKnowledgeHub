@@ -37,6 +37,54 @@ try {
   await page.reload()
   await page.getByRole('button', { name: /尚未保存的验收草稿/ }).waitFor()
   assert.equal(await body.count(), 0)
+  const search = page.getByRole('searchbox')
+  await search.fill('未知词')
+  await page.getByText('没有匹配的笔记').waitFor()
+  await search.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}))
+    el.value = '草稿'
+    el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}))
+    el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'草稿'}))
+  })
+  await search.press('Enter')
+  const item = page.getByRole('button',{name:/尚未保存的验收草稿/})
+  await item.waitFor()
+  await page.getByRole('button',{name:'清除关键词'}).click()
+  await item.click()
+  await page.getByRole('heading',{name:'阅读',exact:true}).waitFor()
+  page.once('dialog',d=>d.accept())
+  await page.getByText('移入回收站').click()
+  await page.getByRole('button',{name:'设置',exact:true}).click()
+  await page.getByRole('button',{name:/回收站/}).click()
+  await page.getByRole('button',{name:'恢复',exact:true}).click()
+  await page.getByText('回收站为空').waitFor()
+  await page.getByLabel('返回').click()
+  const download=page.waitForEvent('download')
+  await page.getByText('导出笔记备份').click()
+  const path=await (await download).path()
+  await page.locator('input[type=file]').setInputFiles(path)
+  await page.getByText('此备份中的笔记均已存在').waitFor()
+  await page.getByRole('button',{name:'知识库',exact:true}).click()
+  if(process.env.ZHIJI_SCREENSHOTS){
+    for(const [title,body,cat,tags] of [
+      ['拆解一段舒服的步行路线','从树荫下穿过小巷，再沿河回家。下次想比较上午和傍晚的光线。','生活','散步，观察'],
+      ['阅读中的三个问题','作者试图回答什么？哪一段改变了我的看法？有什么值得明天试一次？','学习','读书'],
+      ['十二月的写作计划','每天留十分钟记录一件具体的小事，周末再挑一篇展开。','写作','计划']
+    ]){
+      await page.getByText('新建笔记',{exact:true}).click()
+      for(const [label,value] of [['标题',title],['正文',body],['分类',cat],['标签',tags]])
+        await page.getByLabel(label,{exact:true}).fill(value)
+      await page.getByText('保存笔记').click()
+      await page.getByRole('heading',{name:'阅读',exact:true}).waitFor()
+      await page.getByLabel('返回').click()
+    }
+    await page.screenshot({path:resolve(process.env.ZHIJI_SCREENSHOTS,'library-390.png')})
+    await page.getByRole('button',{name:/十二月的写作计划/}).click()
+    await page.screenshot({path:resolve(process.env.ZHIJI_SCREENSHOTS,'reader-390.png')})
+    await page.getByLabel('返回').click()
+    await page.emulateMedia({colorScheme:'dark'})
+    await page.screenshot({path:resolve(process.env.ZHIJI_SCREENSHOTS,'dark-390.png')})
+  }
   console.log('PASS draft survives reload, cancel can be declined, save clears draft')
 } finally {
   await browser?.close()
