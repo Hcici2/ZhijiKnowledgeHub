@@ -3,7 +3,14 @@
 param([Parameter(Mandatory)][string]$BackupDirectory,[Parameter(Mandatory)][string]$PublicDirectory,[switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [Version]'5.1'){throw '请使用 Windows PowerShell 5.1。'}
-Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+# Use the modules shipped with this Windows PowerShell host for both preflight and enrollment.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
+foreach($name in 'Microsoft.PowerShell.Security','PKI'){
+    if(!(Get-Module -Name $name)){
+        Import-Module (Join-Path $PSHOME "Modules\$name\$name.psd1") -ErrorAction Stop
+    }
+}
+$null=Get-Command PKI\New-SelfSignedCertificate,PKI\Export-PfxCertificate -ErrorAction Stop
 if(!(Get-PSDrive -Name Cert -PSProvider Certificate -ErrorAction SilentlyContinue) -or !(Test-Path -LiteralPath 'Cert:\CurrentUser\My')){throw '当前用户证书库不可用。'}
 $subject='CN=Zhiji Release Publisher'
 $mutex=[Threading.Mutex]::new($false,'Local\ZhijiPublisherEnrollment')
@@ -20,8 +27,8 @@ if((Test-Path $pfx) -or (Test-Path $cer)){throw '目标文件已经存在，已�
 if($CheckOnly){Write-Output '证书库与文件冲突检查通过';return}
 $password=Read-Host '请输入由你保管的非空备份口令' -AsSecureString
 if($password.Length -lt 16){throw '请使用至少 16 个字符的独立口令。'}
-$cert=New-SelfSignedCertificate -Type Custom -Subject $subject -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy ExportableEncrypted -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(8)
-Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $password -NoClobber -CryptoAlgorithmOption AES256_SHA256 | Out-Null
+$cert=PKI\New-SelfSignedCertificate -Type Custom -Subject $subject -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy ExportableEncrypted -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(8)
+PKI\Export-PfxCertificate -Cert $cert -FilePath $pfx -Password $password -NoClobber -CryptoAlgorithmOption AES256_SHA256 | Out-Null
 $t=[Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx,$password,[Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
 try{
   $rsa=[Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($t)
