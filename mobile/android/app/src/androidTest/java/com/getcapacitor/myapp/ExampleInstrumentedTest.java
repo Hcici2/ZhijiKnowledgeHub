@@ -21,6 +21,6 @@ public class ExampleInstrumentedTest {
         // Context of the app under test.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
-        assertEquals("com.zhiji.knowledgehub", appContext.getPackageName());
+        assertEquals("com.zhiji.knowledgehub.test", appContext.getPackageName());
     }
 }
