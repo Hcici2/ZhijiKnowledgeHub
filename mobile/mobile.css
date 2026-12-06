@@ -18,3 +18,4 @@ mark{background:#d6e9b6;color:#203422;border-radius:2px}
 .choices{overflow:auto}.choices button{display:block;width:100%;text-align:left;border:0}
 
 .attachment .filename{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere;background:transparent;border:0;color:var(--accent)}
+fieldset.writer{margin:0;padding:0;border:0;min-inline-size:0}

@@ -21,17 +21,25 @@ import java.util.*;
 public class KnowledgeStore extends Plugin {
     private SQLiteOpenHelper helper;
     @Override public void load() {
-        helper = new SQLiteOpenHelper(getContext(), "knowledge.sqlite", null, 2) {
-            public void onCreate(SQLiteDatabase db) {
-                db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, document TEXT NOT NULL)");
-                Vault.upgrade(db);
-                db.execSQL("CREATE TABLE meta(name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)");
-            }
-            public void onUpgrade(SQLiteDatabase db, int from, int to) {
-                if(from==1 && to==2) Vault.upgrade(db);
-                else throw new IllegalStateException("缺少对应的数据库升级步骤");
-            }
-        };
+        helper=Desk.database(getContext());
+        // Clear private staging files left by a killed export/restore process.
+        File stage=new File(getContext().getCacheDir(),"vault-staging");
+        if(!stage.isDirectory())stage.mkdir();
+        File[] leftovers=stage.listFiles();if(leftovers!=null)for(File f:leftovers)if(f.isFile())f.delete();
+    }
+    @PluginMethod public void desk(PluginCall call){
+        try{call.resolve(new JSObject(DeskAlarm.process(getContext(),helper.getWritableDatabase(),call.getString("op","read"),call.getData()).toString()));}
+        catch(Exception e){call.reject("任务操作未完成："+e.getMessage(),e);}
+    }
+    @PluginMethod public void collectUnused(PluginCall call){
+        SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+        try{JSObject r=new JSObject();r.put("count",Vault.collectUnused(db));db.setTransactionSuccessful();call.resolve(r);}
+        catch(Exception e){call.reject("无法清理，请检查资料完整性",e);}finally{db.endTransaction();}
+    }
+    @PluginMethod public void reminders(PluginCall call){
+        if(android.os.Build.VERSION.SDK_INT>=33 && !DeskAlarm.allowed(getContext()))
+            getActivity().runOnUiThread(()->getActivity().requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},718));
+        call.resolve();
     }
     private JSObject snapshot(SQLiteDatabase db) throws Exception {
         JSArray notes = new JSArray();
@@ -142,15 +150,16 @@ public class KnowledgeStore extends Plugin {
         boolean save="backup".equals(op)||"saveFile".equals(op);
         if(!save && !"restore".equals(op) && !"attach".equals(op)){call.reject("不支持的操作");return;}
         Intent intent=new Intent(save?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("backup".equals(op)?"application/zip":"*/*");
-        if(save)intent.putExtra(Intent.EXTRA_TITLE,"backup".equals(op)?"知己完整备份.zip":call.getString("name"));
+        boolean encrypted=!call.getString("password","").isEmpty();
+        intent.setType("backup".equals(op)&&!encrypted?"application/zip":"*/*");
+        if(save)intent.putExtra(Intent.EXTRA_TITLE,"backup".equals(op)?(encrypted?"知己加密备份.zhbk":"知己完整备份.zip"):call.getString("name"));
         startActivityForResult(call,intent,"chosen");
     }
     @ActivityCallback private void chosen(PluginCall call,ActivityResult result){
         if(call==null)return;
         if(result.getResultCode()!=Activity.RESULT_OK||result.getData()==null){call.reject("已取消");return;}
         android.net.Uri uri=result.getData().getData();
-        getBridge().execute(()->{
+        ((MainActivity)getActivity()).whenAccessible(()->getBridge().execute(()->{
             SQLiteDatabase db=helper.getWritableDatabase();String op=call.getString("op");
             try{
                 String recovered="";
@@ -158,12 +167,26 @@ public class KnowledgeStore extends Plugin {
                 try {
                     if("backup".equals(op)||"saveFile".equals(op)){
                         try(OutputStream out=getContext().getContentResolver().openOutputStream(uri,"wt")){
-                            if("backup".equals(op))Vault.exportAll(db,out,call.getString("draft",""));
+                            if("backup".equals(op)){
+                                String pass=call.getString("password","");
+                                if(pass.isEmpty())Vault.exportAll(db,out,call.getString("draft",""));
+                                else{
+                                    File tmp=File.createTempFile("backup-", ".tmp",new File(getContext().getCacheDir(),"vault-staging"));
+                                    try{try(OutputStream staging=new FileOutputStream(tmp)){Vault.exportAll(db,staging,call.getString("draft",""));}
+                                        SealedBackup.encrypt(tmp,out,pass);
+                                    }finally{tmp.delete();}
+                                }
+                            }
                             else Vault.stream(db,call.getString("hash"),out);
                         }
                     }else try(InputStream in=getContext().getContentResolver().openInputStream(uri)){
                         if("restore".equals(op)){
-                            recovered=Vault.restore(db,in);
+                            String pass=call.getString("password","");
+                            {
+                                File tmp=File.createTempFile("restore-", ".tmp",new File(getContext().getCacheDir(),"vault-staging"));
+                                try{if(pass.isEmpty())Vault.stage(in,tmp);else SealedBackup.decrypt(in,tmp,pass);Vault.preflight(db,tmp);try(InputStream plain=new FileInputStream(tmp)){recovered=Vault.restore(db,plain);}}
+                                finally{tmp.delete();}
+                            }
                             String currentDraft=call.getString("draft","");
                             if(!recovered.isEmpty()){
                                 JSONObject candidate=new JSONObject(recovered);
@@ -191,7 +214,7 @@ public class KnowledgeStore extends Plugin {
                 }finally{db.endTransaction();}
                 JSObject r=snapshot(db);r.put("draft",recovered);call.resolve(r);
             }catch(Exception e){call.reject("操作未完成："+e.getMessage(),e);}
-        });
+        }),()->call.reject("已取消身份验证，文件操作未执行"));
     }
     @PluginMethod public void draftReceived(PluginCall call){
         helper.getWritableDatabase().delete("meta","name='recoveredDraft' AND value=?",new String[]{call.getString("draft","")});call.resolve();

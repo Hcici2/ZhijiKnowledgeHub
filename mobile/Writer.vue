@@ -24,7 +24,7 @@ function add(){
 }
 defineExpose({close})
 </script>
-<template><div class="writer">
+<template><fieldset class="writer" :disabled="disabled">
 <input class="document-title" aria-label="标题" v-model="draft.title" :disabled="disabled" placeholder="笔记标题">
 <div class="metadata"><button ref="trigger" type="button" aria-haspopup="dialog" @click="showPicker">{{draft.category||'选择分类'}} ▾</button>
 <button v-for="t in tagList(draft.tags)" type="button" :aria-label="'移除标签 '+t" @click="draft.tags=tagList(draft.tags).filter(x=>x!==t).join('，')">{{t}} ×</button>
@@ -34,4 +34,4 @@ defineExpose({close})
 <dialog ref="panel" v-if="choosing" @cancel.prevent="close" aria-label="选择分类" @keydown.esc.prevent="close"><div class="picker"><header><strong>笔记分类</strong><button @click="close">取消</button></header>
 <input ref="field" aria-label="搜索或新建分类" placeholder="搜索或新建分类" v-model="filter" @keydown.enter.prevent="!$event.isComposing && filter.trim() && pick(filter.trim())">
 <div class="choices"><button v-if="!filter" @click="pick('')">无分类</button><button v-for="c in matches" @click="pick(c)">{{c}}{{c===draft.category?' ✓':''}}</button><button v-if="filter.trim()&&!categories.includes(filter.trim())" @click="pick(filter.trim())">新建「{{filter.trim()}}」</button></div></div></dialog>
-</div></template>
+</fieldset></template>

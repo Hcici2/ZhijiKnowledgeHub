@@ -5,6 +5,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(Bundle state) {
+        if(protectedLibrary())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         registerPlugin(KnowledgeStore.class);
         super.onCreate(state);
         if (getBridge() == null) return;
@@ -26,6 +27,13 @@ public class MainActivity extends BridgeActivity {
                     "Boolean(window.zhijiBack && window.zhijiBack())",
                     handled -> { if (!"true".equals(handled)) finish(); });
             }
+        });
+    }
+    private Runnable afterUnlock, afterCancel;
+    void whenAccessible(Runnable action,Runnable cancelled){
+        runOnUiThread(()->{
+            if(!protectedLibrary()||unlocked){action.run();return;}
+            afterUnlock=action;afterCancel=cancelled;shield();if(!checking)authenticate();
         });
     }
     private android.widget.FrameLayout cover;
@@ -76,7 +84,11 @@ public class MainActivity extends BridgeActivity {
             if(getBridge()!=null)getBridge().getWebView().setVisibility(android.view.View.VISIBLE);
             if(protectedLibrary())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
             else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        }else if(pending!=null)pending.reject("已取消身份验证");
+            Runnable next=afterUnlock;afterUnlock=null;afterCancel=null;if(next!=null)next.run();
+        }else{
+            if(pending!=null)pending.reject("已取消身份验证");
+            Runnable cancel=afterCancel;afterUnlock=null;afterCancel=null;if(cancel!=null)cancel.run();
+        }
         pending=null;
     }
 }

@@ -28,19 +28,25 @@ final class Vault {
     }
     // Caller owns the transaction. Chunks stay well below Android CursorWindow limits.
     static String ingest(SQLiteDatabase db,InputStream in) throws Exception {
-        String temp=UUID.randomUUID().toString();
+        return ingest(db,in,new long[]{0});
+    }
+    static String ingest(SQLiteDatabase db,InputStream in,long[] budget) throws Exception {
+        long used=0;String temp=UUID.randomUUID().toString();
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
         byte[] buf=new byte[65536];int part=0,len;
         while((len=in.read(buf))!=-1){
             if(len==0)continue;
+            used+=len;budget[0]+=len;
+            if(used>256L*1024*1024||budget[0]>1024L*1024*1024)throw new IOException("附件超过单件 256 MiB 或合计 1 GiB 限制");
+            if(part%16==0 && !(db.getPath()==null||db.getPath().equals(":memory:")) && new File(db.getPath()).getUsableSpace()<8L*1024*1024)throw new IOException("存储空间不足，操作已取消");
             digest.update(buf,0,len);
             db.execSQL("INSERT INTO media VALUES(?,?,?)",new Object[]{temp,part++,Arrays.copyOf(buf,len)});
         }
         if(part==0)db.execSQL("INSERT INTO media VALUES(?,0,?)",new Object[]{temp,new byte[0]});
         String hash=hex(digest.digest());
         db.delete("media","hash=?",new String[]{hash});
-        db.execSQL("INSERT INTO media SELECT ?,part,body FROM media WHERE hash=?",new Object[]{hash,temp});
-        db.delete("media","hash=?",new String[]{temp});
+        // Keep chunk rows in place. Copying their blobs a second time doubles peak database allocation.
+        db.execSQL("UPDATE media SET hash=? WHERE hash=?",new Object[]{hash,temp});
         return hash;
     }
     static long stream(SQLiteDatabase db,String hash,OutputStream out) throws Exception {
@@ -77,8 +83,21 @@ final class Vault {
             if(!c.moveToFirst())throw new IOException("备份缺少关联附件");
         }
     }
+    static int collectUnused(SQLiteDatabase db)throws Exception{
+        Set<String> refs=new HashSet<>();List<String> unused=new ArrayList<>();
+        try(Cursor c=db.rawQuery("SELECT document FROM notes UNION ALL SELECT document FROM history",null)){
+            while(c.moveToNext()){
+                JSONObject n=new JSONObject(c.getString(0));checkDocument(n);
+                JSONArray files=n.optJSONArray("files");
+                if(files!=null)for(int i=0;i<files.length();i++)refs.add(files.getJSONObject(i).getString("hash"));
+            }
+        }
+        try(Cursor c=db.rawQuery("SELECT DISTINCT hash FROM media",null)){while(c.moveToNext())if(!refs.contains(c.getString(0)))unused.add(c.getString(0));}
+        for(String hash:unused)db.delete("media","hash=?",new String[]{hash});
+        return unused.size();
+    }
     static void exportAll(SQLiteDatabase db,OutputStream output,String draft) throws Exception {
-        JSONObject manifest=new JSONObject().put("format","zhiji-vault").put("schema",2);
+        JSONObject manifest=new JSONObject().put("format","zhiji-vault").put("schema",3).put("desk",Desk.all(db));
         JSONArray notes=new JSONArray();
         try(Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id",null)){
             while(c.moveToNext()){JSONObject n=new JSONObject(c.getString(0));checkFiles(db,n);notes.put(n);}
@@ -88,6 +107,9 @@ final class Vault {
         manifest.put("notes",notes).put("history",history).put("draft",draft);
         byte[] json=manifest.toString().getBytes(StandardCharsets.UTF_8);
         if(json.length>64*1024*1024)throw new IOException("笔记清单超过 64 MiB，本次未完成备份");
+        try(Cursor c=db.rawQuery("SELECT SUM(total),MAX(total),COUNT(*) FROM (SELECT SUM(length(body)) total FROM media GROUP BY hash)",null)){
+            if(c.moveToFirst()&&(c.getLong(0)+json.length>1073741824L||c.getLong(1)>268435456L||c.getLong(2)>16382))throw new IOException("资料超过当前完整备份限制");
+        }
         String digest=hex(MessageDigest.getInstance("SHA-256").digest(json));int originals=0;
         try(ZipOutputStream zip=new ZipOutputStream(output)){
             zip.putNextEntry(new ZipEntry("library.json"));zip.write(json);zip.closeEntry();
@@ -98,17 +120,42 @@ final class Vault {
             zip.write((digest+" "+originals).getBytes(StandardCharsets.US_ASCII));zip.closeEntry();
         }
     }
+    static void stage(InputStream in,File file)throws Exception{
+        try(OutputStream out=new FileOutputStream(file)){
+            byte[] buf=new byte[65536];long count=0;int len;
+            while((len=in.read(buf))!=-1){
+                count+=len;if(count>1100L*1024*1024||file.getUsableSpace()<8L*1024*1024)throw new IOException("备份文件过大或暂存空间不足");
+                out.write(buf,0,len);
+            }
+        }
+    }
+    static void preflight(SQLiteDatabase db,File file)throws Exception{
+        long total=0;Set<String> paths=new HashSet<>();
+        try(ZipFile zip=new ZipFile(file)){
+            Enumeration<? extends ZipEntry> e=zip.entries();
+            while(e.hasMoreElements()){
+                ZipEntry z=e.nextElement();String name=z.getName();long size=z.getSize();
+                long limit=name.equals("library.json")?64L*1024*1024:name.equals("complete.txt")?96:name.matches("media/[0-9a-f]{64}")?256L*1024*1024:-1;
+                if(!paths.add(name)||paths.size()>16384||size<0||size>limit)throw new IOException("备份目录、条目或大小无效");
+                total+=size;if(total>1073741824L)throw new IOException("备份展开后超过 1 GiB");
+            }
+            if(!paths.contains("library.json")||!paths.contains("complete.txt"))throw new IOException("备份不完整");
+            if(!db.getPath().equals(":memory:") && new File(db.getPath()).getUsableSpace()<2*total+8L*1024*1024)throw new IOException("缺少用于事务恢复的临时空间");
+        }
+    }
     // Must run inside a single transaction. Any conflicting identity aborts the entire import.
     static String restore(SQLiteDatabase db,InputStream input) throws Exception {
         JSONObject manifest=null;String digest=null;boolean complete=false;int originals=0;
-        Set<String> entries=new HashSet<>();
+        long[] budget={0};Set<String> entries=new HashSet<>();
         try(ZipInputStream zip=new ZipInputStream(input)){
             ZipEntry entry;
             while((entry=zip.getNextEntry())!=null){
+                if(entries.size()>16384 || entry.getSize()>256L*1024*1024)throw new IOException("备份条目超限");
                 String path=entry.getName();if(complete||!entries.add(path))throw new IOException("重复的备份项目");
                 if(path.equals("library.json")){
                     ByteArrayOutputStream text=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
                     while((n=zip.read(buf))!=-1){if(text.size()+n>64*1024*1024)throw new IOException("笔记清单超过可导入大小");text.write(buf,0,n);}
+                    budget[0]+=text.size();
                     digest=hex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()));
                     manifest=new JSONObject(text.toString("UTF-8"));
                 }else if(path.equals("complete.txt")){
@@ -117,13 +164,14 @@ final class Vault {
                     if(zip.read()!=-1)throw new IOException("备份标记异常");
                     complete=true;
                 }else{
-                    if(!path.matches("media/[0-9a-f]{64}")||!path.substring(6).equals(ingest(db,zip)))throw new IOException("附件哈希或路径无效");
+                    if(!path.matches("media/[0-9a-f]{64}")||!path.substring(6).equals(ingest(db,zip,budget)))throw new IOException("附件哈希或路径无效");
                     originals++;
                 }
                 zip.closeEntry();
             }
         }
-        if(!complete||manifest==null||!"zhiji-vault".equals(manifest.getString("format"))||manifest.getInt("schema")!=2)throw new IOException("不支持的备份");
+        if(budget[0]>1024L*1024*1024)throw new IOException("备份累计大小超限");
+        if(!complete||manifest==null||!"zhiji-vault".equals(manifest.getString("format"))||(manifest.getInt("schema")<2||manifest.getInt("schema")>3))throw new IOException("不支持的备份");
         JSONArray notes=manifest.getJSONArray("notes");
         Set<String> ids=new HashSet<>();
         for(int i=0;i<notes.length();i++){
@@ -145,6 +193,7 @@ final class Vault {
                 }else db.execSQL("INSERT INTO history VALUES(?,?,?,?)",new Object[]{id,note,at,n.toString()});
             }
         }
+        if(manifest.getInt("schema")==3)Desk.importRows(db,manifest.getJSONArray("desk"));
         return manifest.optString("draft","");
     }
 }

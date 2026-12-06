@@ -19,7 +19,7 @@ public class VaultTest {
     static SQLiteDatabase library() {
         SQLiteDatabase db=SQLiteDatabase.create(null);
         db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL,document TEXT NOT NULL)");
-        Vault.upgrade(db);
+        Vault.upgrade(db);Desk.upgrade(db);
         return db;
     }
     @Test public void archiveRoundTripAndConflictRollback() throws Exception {

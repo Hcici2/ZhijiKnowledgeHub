@@ -7,7 +7,7 @@ android {
         applicationId "com.zhiji.knowledgehub"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode providers.gradleProperty("testBuildNumber").orElse("4").get().toInteger()
+        versionCode providers.gradleProperty("testBuildNumber").orElse("5").get().toInteger()
         versionName "0.1." + (versionCode - 1)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
