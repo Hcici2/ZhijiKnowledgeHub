@@ -1,0 +1,150 @@
+package com.zhiji.knowledgehub;
+
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import org.json.*;
+import java.io.*;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.zip.*;
+
+final class Vault {
+    static void upgrade(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE history(id TEXT PRIMARY KEY NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,document TEXT NOT NULL)");
+        db.execSQL("CREATE INDEX note_history ON history(note,at)");
+        db.execSQL("CREATE TABLE media(hash TEXT NOT NULL,part INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(hash,part))");
+    }
+    static void remember(SQLiteDatabase db,String id,String doc) {
+        db.execSQL("INSERT INTO history VALUES(?,?,?,?)",new Object[]{UUID.randomUUID().toString(),id,System.currentTimeMillis(),doc});
+    }
+    static String previous(SQLiteDatabase db,String id) {
+        try(Cursor c=db.rawQuery("SELECT document FROM notes WHERE id=?",new String[]{id})){return c.moveToFirst()?c.getString(0):null;}
+    }
+    static String hex(byte[] hash) {
+        StringBuilder s=new StringBuilder();
+        for(byte b:hash)s.append(String.format(Locale.ROOT,"%02x",b&255));
+        return s.toString();
+    }
+    // Caller owns the transaction. Chunks stay well below Android CursorWindow limits.
+    static String ingest(SQLiteDatabase db,InputStream in) throws Exception {
+        String temp=UUID.randomUUID().toString();
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        byte[] buf=new byte[65536];int part=0,len;
+        while((len=in.read(buf))!=-1){
+            if(len==0)continue;
+            digest.update(buf,0,len);
+            db.execSQL("INSERT INTO media VALUES(?,?,?)",new Object[]{temp,part++,Arrays.copyOf(buf,len)});
+        }
+        if(part==0)db.execSQL("INSERT INTO media VALUES(?,0,?)",new Object[]{temp,new byte[0]});
+        String hash=hex(digest.digest());
+        db.delete("media","hash=?",new String[]{hash});
+        db.execSQL("INSERT INTO media SELECT ?,part,body FROM media WHERE hash=?",new Object[]{hash,temp});
+        db.delete("media","hash=?",new String[]{temp});
+        return hash;
+    }
+    static long stream(SQLiteDatabase db,String hash,OutputStream out) throws Exception {
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");long count=0;
+        try(Cursor c=db.rawQuery("SELECT body FROM media WHERE hash=? ORDER BY part",new String[]{hash})){
+            if(!c.moveToFirst())throw new IOException("缺少附件原件");
+            do{byte[] b=c.getBlob(0);out.write(b);digest.update(b);count+=b.length;}while(c.moveToNext());
+        }
+        if(!hash.equals(hex(digest.digest())))throw new IOException("附件校验失败");
+        return count;
+    }
+    static JSONArray revisions(SQLiteDatabase db,String note) throws Exception {
+        JSONArray result=new JSONArray();
+        try(Cursor c=db.rawQuery("SELECT id,note,at,document FROM history "+(note==null?"":"WHERE note=?")+" ORDER BY at DESC,id",note==null?null:new String[]{note})){
+            while(c.moveToNext())result.put(new JSONObject().put("id",c.getString(0)).put("note",c.getString(1)).put("at",c.getLong(2)).put("document",new JSONObject(c.getString(3))));
+        }
+        return result;
+    }
+    static void checkDocument(JSONObject n) throws Exception {
+        String id=n.getString("id");
+        if(!UUID.fromString(id).toString().equalsIgnoreCase(id))throw new IOException("笔记 ID 无效");
+        for(String k:new String[]{"title","body","category","tags"})if(!(n.get(k) instanceof String))throw new IOException("笔记字段无效");
+        for(String k:new String[]{"updated","created","deleted"})if(!(n.get(k) instanceof Number)||n.getLong(k)<0)throw new IOException("笔记日期无效");
+        if(n.has("files")){
+            JSONArray files=n.getJSONArray("files");
+            for(int j=0;j<files.length();j++){JSONObject f=files.getJSONObject(j);
+                if(!f.getString("hash").matches("[0-9a-f]{64}")||f.getString("name").isEmpty())throw new IOException("附件属性无效");}
+        }
+    }
+    static void checkFiles(SQLiteDatabase db,JSONObject n) throws Exception {
+        JSONArray files=n.optJSONArray("files");
+        if(files==null)return;
+        for(int j=0;j<files.length();j++)try(Cursor c=db.rawQuery("SELECT 1 FROM media WHERE hash=? LIMIT 1",new String[]{files.getJSONObject(j).getString("hash")})){
+            if(!c.moveToFirst())throw new IOException("备份缺少关联附件");
+        }
+    }
+    static void exportAll(SQLiteDatabase db,OutputStream output,String draft) throws Exception {
+        JSONObject manifest=new JSONObject().put("format","zhiji-vault").put("schema",2);
+        JSONArray notes=new JSONArray();
+        try(Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id",null)){
+            while(c.moveToNext()){JSONObject n=new JSONObject(c.getString(0));checkFiles(db,n);notes.put(n);}
+        }
+        JSONArray history=revisions(db,null);
+        for(int i=0;i<history.length();i++)checkFiles(db,history.getJSONObject(i).getJSONObject("document"));
+        manifest.put("notes",notes).put("history",history).put("draft",draft);
+        byte[] json=manifest.toString().getBytes(StandardCharsets.UTF_8);
+        if(json.length>64*1024*1024)throw new IOException("笔记清单超过 64 MiB，本次未完成备份");
+        String digest=hex(MessageDigest.getInstance("SHA-256").digest(json));int originals=0;
+        try(ZipOutputStream zip=new ZipOutputStream(output)){
+            zip.putNextEntry(new ZipEntry("library.json"));zip.write(json);zip.closeEntry();
+            try(Cursor c=db.rawQuery("SELECT DISTINCT hash FROM media",null)){
+                while(c.moveToNext()){originals++;String h=c.getString(0);zip.putNextEntry(new ZipEntry("media/"+h));stream(db,h,zip);zip.closeEntry();}
+            }
+            zip.putNextEntry(new ZipEntry("complete.txt"));
+            zip.write((digest+" "+originals).getBytes(StandardCharsets.US_ASCII));zip.closeEntry();
+        }
+    }
+    // Must run inside a single transaction. Any conflicting identity aborts the entire import.
+    static String restore(SQLiteDatabase db,InputStream input) throws Exception {
+        JSONObject manifest=null;String digest=null;boolean complete=false;int originals=0;
+        Set<String> entries=new HashSet<>();
+        try(ZipInputStream zip=new ZipInputStream(input)){
+            ZipEntry entry;
+            while((entry=zip.getNextEntry())!=null){
+                String path=entry.getName();if(complete||!entries.add(path))throw new IOException("重复的备份项目");
+                if(path.equals("library.json")){
+                    ByteArrayOutputStream text=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
+                    while((n=zip.read(buf))!=-1){if(text.size()+n>64*1024*1024)throw new IOException("笔记清单超过可导入大小");text.write(buf,0,n);}
+                    digest=hex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()));
+                    manifest=new JSONObject(text.toString("UTF-8"));
+                }else if(path.equals("complete.txt")){
+                    String expected=digest+" "+originals;
+                    for(byte b:expected.getBytes(StandardCharsets.US_ASCII))if(zip.read()!=(b&255))throw new IOException("备份完整标记校验失败");
+                    if(zip.read()!=-1)throw new IOException("备份标记异常");
+                    complete=true;
+                }else{
+                    if(!path.matches("media/[0-9a-f]{64}")||!path.substring(6).equals(ingest(db,zip)))throw new IOException("附件哈希或路径无效");
+                    originals++;
+                }
+                zip.closeEntry();
+            }
+        }
+        if(!complete||manifest==null||!"zhiji-vault".equals(manifest.getString("format"))||manifest.getInt("schema")!=2)throw new IOException("不支持的备份");
+        JSONArray notes=manifest.getJSONArray("notes");
+        Set<String> ids=new HashSet<>();
+        for(int i=0;i<notes.length();i++){
+            JSONObject n=notes.getJSONObject(i);checkDocument(n);checkFiles(db,n);
+            String id=n.getString("id"), old=previous(db,id);
+            if(!ids.add(id))throw new IOException("笔记 ID 重复");
+            if(old==null)db.execSQL("INSERT INTO notes VALUES(?,?)",new Object[]{id,n.toString()});
+            else if(!old.equals(n.toString()))throw new IOException("同一笔记存在不同版本，已取消恢复");
+        }
+        JSONArray records=manifest.getJSONArray("history");
+        for(int i=0;i<records.length();i++){
+            JSONObject r=records.getJSONObject(i), n=r.getJSONObject("document");checkDocument(n);checkFiles(db,n);
+            String note=r.getString("note"),id=r.getString("id");long at=r.getLong("at");
+            UUID.fromString(id);
+            if(!ids.contains(note)||!note.equals(n.getString("id")))throw new IOException("历史版本关联无效");
+            try(Cursor c=db.rawQuery("SELECT note,at,document FROM history WHERE id=?",new String[]{id})){
+                if(c.moveToFirst()){
+                    if(!note.equals(c.getString(0))||at!=c.getLong(1)||!n.toString().equals(c.getString(2)))throw new IOException("历史版本冲突");
+                }else db.execSQL("INSERT INTO history VALUES(?,?,?,?)",new Object[]{id,note,at,n.toString()});
+            }
+        }
+        return manifest.optString("draft","");
+    }
+}

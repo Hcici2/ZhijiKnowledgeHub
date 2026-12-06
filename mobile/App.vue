@@ -1,12 +1,35 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,native } from './store.js'
+import Writer from './Writer.vue'
+import MatchText from './MatchText.vue'
+import { vault } from './store.js'
 import './mobile.css'
 
 const notes=ref([]), page=ref('知识库'), current=ref(''), draft=ref(null)
 const query=ref(''), category=ref(''), tag=ref(''), order=ref('最近修改'), filters=ref(false)
 const version=ref(''), ready=ref(false), busy=ref(false), message=ref(''), searchInput=ref(null)
 const term=ref(''), replacement=ref(''), kind=ref('分类')
+const writer=ref(null), draftState=ref(''), revisions=ref([]), revision=ref(null), locked=ref(false)
+async function documents(op,extra={}){
+  await run(async()=>{
+    const raw=localStorage.getItem(draftKey)||''
+    const state=await vault.choose({op,id:current.value,draft:raw,...extra})
+    notes.value=state.notes
+    if(state.draft){localStorage.setItem(draftKey,state.draft);await vault.draftReceived({draft:state.draft})}
+    message.value=op==='restore'?'资料已合并恢复':op==='backup'?'完整备份已导出':op==='attach'?'已添加附件':'附件已导出'
+  })
+}
+function historyView(){run(async()=>{
+  revisions.value=(await vault.history({id:current.value})).rows
+  revision.value=null;go('历史版本')
+})}
+function applyVersion(r){
+  if(confirm('恢复此版本？当前内容将保留为历史版本。'))run(async()=>{
+    await persist([{...r.document,updated:Date.now()}]);go('阅读')
+  })
+}
+function toggleLock(){run(async()=>{locked.value=(await vault.lockSetting({enabled:!locked.value})).enabled})}
 const draftKey='zhiji-mobile:draft:v1'
 const note=computed(()=>notes.value.find(n=>n.id===current.value))
 const active=computed(()=>notes.value.filter(n=>!n.deleted))
@@ -21,12 +44,12 @@ function go(to){page.value=to;message.value=''}
 function clear(){query.value='';tag.value='';category.value=''}
 function read(n){current.value=n.id;go('阅读')}
 function edit(n){
-  const now=Date.now()
+  draftState.value='';const now=Date.now()
   draft.value=n?{...n}:{id:crypto.randomUUID(),created:now,updated:now,deleted:0,title:'',body:'',category:'',tags:''}
   go(n?'编辑笔记':'新建笔记')
 }
 watch(draft,(v,old)=>{
-  if(v && v===old) try{localStorage.setItem(draftKey,JSON.stringify(v))}catch{message.value='草稿暂存失败，请保存后退出'}
+  if(v && v===old) try{localStorage.setItem(draftKey,JSON.stringify(v));draftState.value='草稿已暂存'}catch{draftState.value='暂存失败';message.value='草稿暂存失败，请保存后退出'}
 },{deep:true,flush:'sync'})
 function cancel(){
   if(localStorage.getItem(draftKey) && !confirm('放弃未保存的修改？'))return
@@ -34,6 +57,8 @@ function cancel(){
 }
 function back(){
   if(busy.value)return true
+  if(writer.value?.close())return true
+  if(page.value==='历史版本'){if(revision.value)revision.value=null;else go('阅读');return true}
   if(draft.value)cancel()
   else if(page.value==='知识库'){if(filters.value)filters.value=false;else return false}
   else if(['回收站','分类与标签'].includes(page.value))go('设置')
@@ -45,6 +70,13 @@ onMounted(async()=>{
   try{
     const state=await openStore()
     notes.value=state.notes;version.value=state.build ? state.version+' · '+state.build : state.version
+    if(native){
+      locked.value=(await vault.lockSetting({})).enabled
+      if(state.draft){
+        const old=localStorage.getItem(draftKey)
+        if(!old || old===state.draft){localStorage.setItem(draftKey,state.draft);await vault.draftReceived({draft:state.draft})}
+      }
+    }
     const cached=JSON.parse(localStorage.getItem(draftKey)||'null')
     if(cached){
       const existing=notes.value.find(n=>n.id===cached.id)
@@ -65,6 +97,9 @@ function save(){run(async()=>{
   const n={...draft.value,updated:Date.now()}
   await persist([n]);localStorage.removeItem(draftKey);draft.value=null;read(n)
 })}
+function confirmDetach(file){
+  if(confirm('从笔记移除此附件？原件仍随历史版本保留。'))run(()=>persist([{...note.value,files:note.value.files.filter(f=>f.id!==file.id),updated:Date.now()}]))
+}
 function remove(){
   if(!confirm('将这条笔记移入回收站？可在设置中恢复。'))return
   run(async()=>{await persist([{...note.value,deleted:Date.now(),updated:Date.now()}]);go('知识库')})
@@ -97,7 +132,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 </script>
 <template>
 <main>
-<header><div class="bar"><button v-if="!['知识库','设置'].includes(page)" class="back" aria-label="返回" @click="back">‹ 返回</button><h1>{{heading}}</h1>
+<header><div class="bar"><button v-if="!['知识库','设置'].includes(page)" class="back" :aria-label="draft?'取消':'返回'" @click="back">{{draft?'取消':'‹ 返回'}}</button><div class="head-title"><h1>{{heading}}</h1><small v-if="draft && draftState">{{draftState}}</small></div><button v-if="draft" class="primary" :disabled="busy||!draft.body.trim()" @click="save">保存笔记</button>
 <button v-if="page==='知识库'" class="primary" :disabled="!ready" @click="current='';edit()">新建笔记</button>
 <button v-if="page==='阅读'" @click="edit(note)">编辑</button></div>
 <template v-if="page==='知识库'">
@@ -107,13 +142,19 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <div v-if="filters" class="fields"><label>分类<select v-model="category"><option value="">全部分类</option><option v-for="c in categories">{{c}}</option></select></label><label>标签<select v-model="tag"><option value="">全部标签</option><option v-for="t in tags">{{t}}</option></select></label><label>排序<select v-model="order"><option>最近修改</option><option>最早创建</option><option>标题</option></select></label></div>
 </template></header>
 <div v-if="message" class="message" role="status">{{message}}</div>
-<section class="scroll" :key="page">
-<template v-if="page==='知识库'"><button class="entry" v-for="n in results" :key="n.id" @click="read(n)"><strong>{{n.title||n.body.split('\n')[0]}}</strong><span>{{n.body}}</span><small>{{[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')}}</small></button>
+<section class="scroll" :key="page" :class="{writing:!!draft}">
+<template v-if="page==='知识库'"><button class="entry" v-for="n in results" :key="n.id" @click="read(n)"><strong><MatchText :text="n.title||n.body.split('\n')[0]" :query="query"/></strong><span><MatchText :text="n.body" :query="query" excerpt/></span><small><MatchText :text="[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')" :query="query"/></small></button>
 <p v-if="ready&&!results.length">{{active.length?'没有匹配的笔记':'还没有笔记'}}</p><button v-if="!results.length&&(query||category||tag)" @click="clear">清除搜索与筛选</button></template>
-<article v-if="page==='阅读' && note"><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><p><button class="danger" @click="remove">移入回收站</button></p></article>
-<form v-if="draft" class="editor" @submit.prevent="save"><label>标题<input v-model="draft.title" placeholder="笔记标题（选填）"></label><label>正文<textarea v-model="draft.body" placeholder="写下你的想法…" rows="8"/></label><div class="fields"><label>分类<input v-model="draft.category" aria-label="分类" list="categories"><datalist id="categories"><option v-for="c in categories">{{c}}</option></datalist></label><label>标签<input v-model="draft.tags" aria-label="标签" placeholder="多个标签用逗号分隔"></label></div><footer><button type="button" :disabled="busy" @click="cancel">取消</button><button class="primary" :disabled="!draft.body.trim()||busy">保存笔记</button></footer></form>
-<template v-if="page==='设置'"><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><h3>备份与恢复</h3><button class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">从备份恢复<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
+<article v-if="page==='阅读' && note"><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
+<button @click="documents('attach')">添加附件</button> <button @click="historyView">历史版本</button></template><p><button class="danger" @click="remove">移入回收站</button></p></article>
+<Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :disabled="busy"/>
+
+<template v-if="page==='设置'"><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button></template><h3>备份与恢复</h3>
+<template v-if="native"><small>完整备份含笔记、回收站、历史、附件和草稿。ZIP 未加密，请保存至可信位置。</small>
+<button class="setting" :disabled="busy||!ready" @click="documents('backup')">导出完整备份</button>
+<button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
 <template v-if="page==='分类与标签'"><label>管理项目<select v-model="kind" @change="term=''"><option>分类</option><option>标签</option></select></label><label>选择原名称<select v-model="term"><option value="">请选择</option><option v-for="s in (kind==='分类'?categories:tags)">{{s}}</option></select></label><label>新名称<input v-model="replacement" placeholder="留空将移除该项"></label><button :disabled="!term||busy" @click="rename">应用修改</button><p><small>写笔记时可直接添加新的分类和标签。</small></p></template>
+<template v-if="page==='历史版本'"><template v-if="revision"><h2>{{revision.document.title||'未命名笔记'}}</h2><div class="body">{{revision.document.body}}</div><button @click="applyVersion(revision)">恢复此版本</button></template><template v-else><p v-if="!revisions.length">修改笔记后，可在这里查看之前的版本。</p><button class="entry" v-for="r in revisions" :key="r.id" @click="revision=r"><strong>{{r.document.title||'未命名笔记'}}</strong><span>{{r.document.body}}</span><small>{{fullDate(r.at)}}</small></button></template></template>
 <template v-if="page==='回收站'"><p v-if="!trash.length">回收站为空</p><div class="setting" v-for="n in trash" :key="n.id"><strong>{{n.title||n.body.split('\n')[0]}}</strong><button :disabled="busy" @click="run(()=>persist([{...n,deleted:0,updated:Date.now()}]))">恢复</button></div></template>
 </section>
 <nav v-if="['设置','知识库'].includes(page)" aria-label="主导航"><button v-for="s in ['知识库','设置']" :aria-current="page===s?'page':undefined" @click="go(s)">{{s}}</button></nav>

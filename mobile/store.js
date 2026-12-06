@@ -3,6 +3,7 @@ import { openLibrary, listNotes } from './library.js'
 
 export const native = Capacitor.getPlatform() === 'android'
 const bridge = registerPlugin('KnowledgeStore')
+export const vault=bridge
 const webKey = 'zhiji-browser-library-v1'
 export const tagList = text => [...new Set(text.split(/[,，、;；\s]+/u).filter(Boolean))]
 const fold = text => text.normalize('NFKC').toLocaleLowerCase().trim()
