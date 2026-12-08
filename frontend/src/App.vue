@@ -4,6 +4,8 @@ import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
 import TimerStats from "./components/TimerStats.vue"
 import SyncCenter from "./components/SyncCenter.vue"
+import { syncRequest, type SyncStatus } from './sync'
+import { createSyncWatcher } from './syncWatcher'
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { siteDomain, taskSection, taskSections } from './modulePresentation'
@@ -26,6 +28,7 @@ interface ApiRecord {
   content: string
   category: string
   created_at: string
+  updated_at?: string | null
   title?: string
   summary?: string
   tags?: string
@@ -46,6 +49,7 @@ interface KnowledgeRecord {
   deletedAt: string | null
   noteDate: string | null
   createdDay: string
+  updatedAt: string
   category: string
   time: string
 }
@@ -132,10 +136,30 @@ const confirmPassword = ref('')
 const syncIntegratedAvailable = ref(false)
 const syncLabAvailable = ref(false)
 const syncAvailable = computed(() => syncIntegratedAvailable.value || syncLabAvailable.value)
+const appSyncStatus = ref<SyncStatus | null>(null)
+const syncDeferredNotice = ref('')
+const readerRemoteDeleted = ref(false)
+const editBaseUpdatedAt = ref('')
+const editRemoteConflict = ref<{
+  kind: 'modified' | 'deleted'
+  title?: string
+  content?: string
+  updatedAt?: string
+  fromSave?: boolean
+} | null>(null)
+const dailyReviewUpdatedAt = ref<Record<string, string | null>>({})
+const reviewRemoteConflict = ref<{
+  day: string
+  content: string
+  updatedAt: string | null
+  fromSave?: boolean
+} | null>(null)
 async function openLabSync(){await fetch('/api/sync-lab/open',{method:'POST'})}
-function handleSyncDataChanged() {
-  timerRevision.value++
-  void Promise.all([loadSettingsOverview(), loadCategories()])
+function handleSyncStatusUpdated(next: SyncStatus) {
+  syncWatcher.ingestStatus(next)
+}
+function handleSyncStatusRequest() {
+  void syncWatcher.pollNow()
 }
 const settingsGroups = computed(()=>['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全',...(syncAvailable.value?['设备与同步']:[]),'关于知己'])
 const settingsGroup = ref('数据概览')
@@ -152,8 +176,15 @@ function resetAuthForm() {
 }
 
 function showLogin() {
+  syncWatcher.stop()
   ++latestRequest
   readerOrigin = undefined
+  syncDeferredNotice.value = ''
+  readerRemoteDeleted.value = false
+  editBaseUpdatedAt.value = ''
+  editRemoteConflict.value = null
+  reviewRemoteConflict.value = null
+  dailyReviewUpdatedAt.value = {}
   records.value = []
   message.value = ''
   captureTitle.value = ''
@@ -824,6 +855,7 @@ function formatRecord(item: ApiRecord): KnowledgeRecord {
     deletedAt: item.deleted_at ?? null,
     noteDate: item.note_date ?? null,
     createdDay: item.created_at.slice(0, 10),
+    updatedAt: item.updated_at || item.created_at || '',
     category: item.category,
     time: formatTime(item.created_at)
   }
@@ -1134,32 +1166,74 @@ const canEditDailyReview = computed(() => !dailyReviewLoading.value && selectedD
 const showReviewEditor = computed(() => canEditDailyReview.value && (reviewEditing.value || !dailyReviewExists.value || dailyReviewChanged.value))
 let latestReviewRequest = 0
 
-async function loadDailyReview(day: string) {
+async function loadDailyReview(day: string, silent = false) {
   const request = ++latestReviewRequest
-  dailyReviewLoading.value = true
-  dailyReviewStatus.value = ''
-  dailyReviewError.value = ''
+  if (!silent) {
+    dailyReviewLoading.value = true
+    dailyReviewStatus.value = ''
+    dailyReviewError.value = ''
+  }
   try {
     const response = await recordsRequest('/api/daily-reviews/' + day)
     if (!response.ok) throw new Error()
-    const result = await response.json() as { content: string }
+    const result = await response.json() as { content: string, updated_at?: string | null }
     if (typeof result.content !== 'string') throw new Error()
     if (request !== latestReviewRequest || authState.value !== 'ready') return
+    const serverUpdatedAt = result.updated_at ?? null
     const draft = dailyReviewDrafts.value[day]
-    if (draft === undefined || draft === dailyReviewSaved.value[day]) {
+    const hasDirtyDraft = draft !== undefined && draft.trim() !== (dailyReviewSaved.value[day] ?? '')
+    if (!hasDirtyDraft) {
       let stored: string | null = null
       try { stored = sessionStorage.getItem(reviewDraftPrefix + day) } catch { /* Storage is optional. */ }
       dailyReviewDrafts.value[day] = stored ?? result.content
+      dailyReviewSaved.value[day] = result.content
+      dailyReviewUpdatedAt.value[day] = serverUpdatedAt
+      if (reviewRemoteConflict.value?.day === day) reviewRemoteConflict.value = null
+    } else if ((dailyReviewUpdatedAt.value[day] ?? null) !== serverUpdatedAt) {
+      reviewRemoteConflict.value = { day, content: result.content, updatedAt: serverUpdatedAt }
     }
-    dailyReviewSaved.value[day] = result.content
   } catch {
-    if (request === latestReviewRequest && authState.value === 'ready') dailyReviewError.value = '无法读取每日回顾。'
+    if (!silent && request === latestReviewRequest && authState.value === 'ready') dailyReviewError.value = '无法读取每日回顾。'
   } finally {
-    if (request === latestReviewRequest) dailyReviewLoading.value = false
+    if (!silent && request === latestReviewRequest) dailyReviewLoading.value = false
   }
 }
 
-async function saveReviewForDay() {
+async function peekRemoteReview(day: string, fromSave = false) {
+  try {
+    const response = await recordsRequest('/api/daily-reviews/' + day)
+    if (!response.ok || authState.value !== 'ready') return
+    const result = await response.json() as { content: string, updated_at?: string | null }
+    if (typeof result.content !== 'string') return
+    const serverUpdatedAt = result.updated_at ?? null
+    const baseUpdatedAt = dailyReviewUpdatedAt.value[day] ?? null
+    if (fromSave || serverUpdatedAt !== baseUpdatedAt) {
+      reviewRemoteConflict.value = {
+        day,
+        content: result.content,
+        updatedAt: serverUpdatedAt,
+        fromSave: fromSave || reviewRemoteConflict.value?.fromSave
+      }
+    } else {
+      syncDeferredNotice.value = '检测到其他设备同步了新内容，当前回顾草稿已受保护；保存或关闭后将自动刷新。'
+    }
+  } catch { /* Keep current draft untouched on network error. */ }
+}
+
+function loadLatestReviewForDay() {
+  const conflict = reviewRemoteConflict.value
+  if (!conflict) return
+  const day = conflict.day
+  dailyReviewSaved.value[day] = conflict.content
+  dailyReviewDrafts.value[day] = conflict.content
+  dailyReviewUpdatedAt.value[day] = conflict.updatedAt
+  storeReviewDraft(day, conflict.content)
+  reviewRemoteConflict.value = null
+  dailyReviewError.value = ''
+  dailyReviewStatus.value = '已载入其他设备同步的最新回顾。'
+}
+
+async function saveReviewForDay(forceOverwrite = false) {
   if (!(selectedDay.value in dailyReviewSaved.value) || !dailyReviewChanged.value || dailyReviewBusy.value || dailyReviewLoading.value) return
   const day = selectedDay.value
   const content = dailyReviewText.value.trim()
@@ -1167,25 +1241,48 @@ async function saveReviewForDay() {
   dailyReviewError.value = ''
   dailyReviewStatus.value = ''
   try {
+    const payload: { content: string, expected_updated_at?: string | null } = { content }
+    if (!forceOverwrite) {
+      payload.expected_updated_at = dailyReviewUpdatedAt.value[day] ?? null
+    }
     const response = await recordsRequest('/api/daily-reviews/' + day, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content })
+      body: JSON.stringify(payload)
     })
-    if (!response.ok) throw new Error()
+    let result: { content?: string, updated_at?: string | null, detail?: string } = {}
+    try { result = await response.json() } catch { result = {} }
+    if (response.status === 409) {
+      dailyReviewError.value = result.detail || '该日回顾已在其他设备更新，当前草稿已保留，请先查看最新版本。'
+      await peekRemoteReview(day, true)
+      return
+    }
+    if (!response.ok) throw new Error(result.detail || '保存回顾失败，请重试。')
     if (authState.value === 'ready') {
       dailyReviewSaved.value[day] = content
       dailyReviewDrafts.value[day] = content
+      dailyReviewUpdatedAt.value[day] = result.updated_at ?? null
+      reviewRemoteConflict.value = null
+      syncDeferredNotice.value = ''
       storeReviewDraft(day, content)
       if (content) reviewEditing.value = false
       if (calendarVisible.value && selectedDay.value === day) dailyReviewStatus.value = '回顾已保存。'
+      void syncWatcher.flushDeferredRefresh()
     }
-  } catch {
+  } catch (error) {
     if (calendarVisible.value && selectedDay.value === day && authState.value === 'ready') {
-      dailyReviewError.value = '保存回顾失败，请重试。'
+      dailyReviewError.value = error instanceof Error && error.message ? error.message : '保存回顾失败，请重试。'
     }
   } finally {
     dailyReviewBusy.value = false
+  }
+}
+
+function handleReviewDialogClosed() {
+  reviewEditing.value = false
+  if (!dailyReviewChanged.value) {
+    reviewRemoteConflict.value = null
+    void syncWatcher.flushDeferredRefresh()
   }
 }
 
@@ -1359,17 +1456,20 @@ function currentRecordParams() {
 
 let loadedTemporaryReading = false
 
-async function loadRecords(readingAnchor?: number) {
+async function loadRecords(readingAnchor?: number, silent = false) {
   if (calendarVisible.value) void loadCalendarCounts()
   const request = ++latestRequest
+  const prevListScroll = silent ? (recordScrollRegion.value?.scrollTop ?? null) : null
   const params = currentRecordParams()
   params.set('page', String(currentPage.value))
   params.set('page_size', String(pageSize))
   if (readingAnchor) params.set('anchor_id', String(readingAnchor))
   loadedTemporaryReading = temporaryReading()
 
-  isLoading.value = true
-  listError.value = ''
+  if (!silent) {
+    isLoading.value = true
+    listError.value = ''
+  }
   try {
     const response = await recordsRequest('/api/records/search?' + params.toString())
     if (!response.ok) throw new Error('读取记录失败')
@@ -1391,13 +1491,19 @@ async function loadRecords(readingAnchor?: number) {
       const visible = new Set(data.records.map(record => record.id))
       batchIds.value = batchIds.value.filter(id => visible.has(id))
       restoreVisibleReading()
+      if (silent && prevListScroll !== null) {
+        await nextTick()
+        if (recordScrollRegion.value) {
+          recordScrollRegion.value.scrollTop = Math.min(prevListScroll, recordScrollRegion.value.scrollHeight)
+        }
+      }
     }
   } catch {
-    if (request === latestRequest) {
+    if (!silent && request === latestRequest) {
       listError.value = '读取记录失败，请检查后台服务后重试。'
     }
   } finally {
-    if (request === latestRequest) isLoading.value = false
+    if (!silent && request === latestRequest) isLoading.value = false
   }
 }
 
@@ -2054,7 +2160,10 @@ function persistEditDraft() {
     const fields = editDraftFields()
     if (JSON.stringify(fields) === editDraftBase.value) clearEditDraft(editingId.value)
     else {
-      sessionStorage.setItem(editDraftPrefix + editingId.value, JSON.stringify({ ...fields, base: editDraftBase.value }))
+      sessionStorage.setItem(
+        editDraftPrefix + editingId.value,
+        JSON.stringify({ ...fields, base: editDraftBase.value, baseUpdatedAt: editBaseUpdatedAt.value })
+      )
       editDraftIds.value.add(editingId.value)
     }
     return true
@@ -2064,6 +2173,9 @@ watch([editTitle, editContent, editCategory, editNoteDate, editTags, newTag], pe
 
 function startEdit(record: KnowledgeRecord, recover = true) {
   editingId.value = record.id
+  editBaseUpdatedAt.value = record.updatedAt
+  editRemoteConflict.value = null
+  readerRemoteDeleted.value = false
   suggestion.value = null
   editTitle.value = record.customTitle
   editNoteDate.value = record.noteDate ?? ''
@@ -2090,6 +2202,9 @@ function startEdit(record: KnowledgeRecord, recover = true) {
     editNoteDate.value = draft.date
     editTags.value = draft.tags
     newTag.value = draft.pendingTag
+    if (typeof draft.baseUpdatedAt === 'string' && draft.baseUpdatedAt) {
+      editBaseUpdatedAt.value = draft.baseUpdatedAt
+    }
     restoredEditDraft.value = true
   } catch { /* A damaged draft should not block editing. */ }
 }
@@ -2100,6 +2215,8 @@ function cancelEdit() {
   persistEditDraft()
   editingId.value = null
   editDraftBase.value = ''
+  editBaseUpdatedAt.value = ''
+  editRemoteConflict.value = null
   restoredEditDraft.value = false
   suggestion.value = null
   editTitle.value = ''
@@ -2109,6 +2226,7 @@ function cancelEdit() {
   editTags.value = []
   newTag.value = ''
   editError.value = ''
+  void syncWatcher.flushDeferredRefresh()
 }
 
 function discardEditDraft(record: KnowledgeRecord) {
@@ -2117,8 +2235,60 @@ function discardEditDraft(record: KnowledgeRecord) {
   startEdit(record, false)
 }
 
+async function peekRemoteRecord(recordId: number, fromSave = false) {
+  try {
+    const response = await recordsRequest('/api/records/' + recordId + '/links')
+    if (authState.value !== 'ready' || editingId.value !== recordId) return
+    if (response.status === 404) {
+      editRemoteConflict.value = { kind: 'deleted', fromSave: fromSave || editRemoteConflict.value?.fromSave }
+      return
+    }
+    if (!response.ok) return
+    const data = await response.json() as { record: ApiRecord }
+    if (editingId.value !== recordId) return
+    const serverUpdatedAt = data.record.updated_at || data.record.created_at || ''
+    if (data.record.deleted_at) {
+      editRemoteConflict.value = { kind: 'deleted', fromSave: fromSave || editRemoteConflict.value?.fromSave }
+      return
+    }
+    if (fromSave || serverUpdatedAt !== editBaseUpdatedAt.value) {
+      editRemoteConflict.value = {
+        kind: 'modified',
+        title: data.record.title ?? '',
+        content: data.record.content ?? '',
+        updatedAt: serverUpdatedAt,
+        fromSave: fromSave || editRemoteConflict.value?.fromSave
+      }
+    } else {
+      syncDeferredNotice.value = '检测到其他设备同步了新内容，当前编辑草稿已受保护；保存或结束编辑后将自动刷新。'
+    }
+  } catch { /* Preserve local editing draft if peek fails. */ }
+}
+
+async function loadLatestNoteForEdit() {
+  const id = editingId.value
+  if (id === null || isSavingEdit.value) return
+  editError.value = ''
+  try {
+    const response = await recordsRequest('/api/records/' + id + '/links')
+    if (!response.ok) throw new Error('无法读取最新笔记版本，请稍后重试。')
+    const data = await response.json() as { record: ApiRecord, links: NoteLink[], tasks?: NoteTask[] }
+    if (editingId.value !== id || authState.value !== 'ready') return
+    const latest = formatRecord(data.record)
+    linkedRecord.value = latest
+    noteLinks.value = data.links
+    linkedTasks.value = data.tasks ?? []
+    clearEditDraft(id)
+    startEdit(latest, false)
+    syncDeferredNotice.value = ''
+    void loadRecords(undefined, true)
+  } catch (error) {
+    editError.value = error instanceof Error ? error.message : '无法载入最新版本。'
+  }
+}
+
 // 保存修改
-async function saveEdit(recordId: number) {
+async function saveEdit(recordId: number, forceOverwrite = false) {
   if (isSavingEdit.value || attachmentUploadBusy.value) return
   const content = editContent.value.trim()
 
@@ -2132,6 +2302,17 @@ async function saveEdit(recordId: number) {
   editError.value = ''
 
   try {
+    const body: Record<string, unknown> = {
+      content,
+      title: editTitle.value.trim(),
+      note_date: editNoteDate.value || null,
+      category: editCategory.value.trim() || '待整理',
+      tags: editTags.value,
+      ...(editAttachmentQueue.value[recordId]?.length ? { attachment_ids: editAttachmentQueue.value[recordId]!.map(file => file.id) } : {})
+    }
+    if (!forceOverwrite && editBaseUpdatedAt.value) {
+      body.expected_updated_at = editBaseUpdatedAt.value
+    }
     const response = await recordsRequest(
       `/api/records/${recordId}`,
       {
@@ -2139,27 +2320,40 @@ async function saveEdit(recordId: number) {
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          content,
-          title: editTitle.value.trim(),
-          note_date: editNoteDate.value || null,
-          category: editCategory.value.trim() || '待整理',
-          tags: editTags.value,
-          ...(editAttachmentQueue.value[recordId]?.length ? { attachment_ids: editAttachmentQueue.value[recordId]!.map(file => file.id) } : {})
-        })
+        body: JSON.stringify(body)
       }
     )
 
-    const data = await response.json()
+    let data: { success?: boolean, detail?: string, message?: string } = {}
+    try { data = await response.json() } catch { data = {} }
+
+    if (response.status === 409) {
+      editError.value = data.detail || '该笔记已在其他设备更新，当前草稿已保留，请查看最新版本后再保存。'
+      editRemoteConflict.value = {
+        kind: 'modified',
+        ...(editRemoteConflict.value ?? {}),
+        fromSave: true
+      }
+      void peekRemoteRecord(recordId, true)
+      return
+    }
+    if (response.status === 404) {
+      editError.value = '该笔记已在其他设备删除，当前草稿已保留，可复制内容后新建笔记保存。'
+      editRemoteConflict.value = { kind: 'deleted', fromSave: true }
+      return
+    }
 
     if (!response.ok || !data.success) {
       throw new Error(data.detail || data.message || '修改失败')
     }
 
     delete editAttachmentQueue.value[recordId]
-    cancelEdit()
+    editRemoteConflict.value = null
+    syncDeferredNotice.value = ''
+    readerRemoteDeleted.value = false
     clearEditDraft(recordId)
-    const detail = linkedRecord.value?.id === recordId ? loadLinkRecord(recordId) : undefined
+    cancelEdit()
+    const detail = linkedRecord.value?.id === recordId ? loadLinkRecord(recordId, true) : undefined
     await Promise.all([loadRecords(), loadCategories(), detail])
 
   } catch (error) {
@@ -2592,46 +2786,66 @@ function resetLinkDialog() {
   linkSearching.value = false
 }
 
-async function loadLinkRecord(id: number, keepVisible = false) {
+async function loadLinkRecord(id: number, keepVisible = false, silent = false) {
   const version = ++linkPageVersion
-  linkedAttachments.value = []
-  linkedAttachmentsError.value = ''
-  attachmentActionMessage.value = ''
+  const prevReaderScroll = silent
+    ? (splitReader.value ? (readerHost.value?.scrollTop ?? null) : (linkDialog.value?.scrollTop ?? null))
+    : null
+  if (!silent) {
+    linkedAttachments.value = []
+    linkedAttachmentsError.value = ''
+    attachmentActionMessage.value = ''
+    readerRemoteDeleted.value = false
+  }
   if (authState.value === 'ready') {
     void attachmentRequest('/api/attachments?record_id=' + id).then(result => {
       if (version === linkPageVersion) linkedAttachments.value = result.attachments ?? []
     }).catch(error => {
-      if (version === linkPageVersion) linkedAttachmentsError.value = error instanceof Error ? error.message : '无法读取附件。'
+      if (!silent && version === linkPageVersion) linkedAttachmentsError.value = error instanceof Error ? error.message : '无法读取附件。'
     })
   }
-  linkLoading.value = true
-  if (!keepVisible) {
-    linkedRecord.value = null
-    linkedTasks.value = []
-    taskTitle.value = ''
-    taskDueDate.value = ''
-  taskDueTime.value = ''
-  taskPriority.value = 0
-    taskModalError.value = ''
-    noteLinks.value = []
+  if (!silent) {
+    linkLoading.value = true
+    if (!keepVisible) {
+      linkedRecord.value = null
+      linkedTasks.value = []
+      taskTitle.value = ''
+      taskDueDate.value = ''
+      taskDueTime.value = ''
+      taskPriority.value = 0
+      taskModalError.value = ''
+      noteLinks.value = []
+    }
+    linkSearching.value = false
+    linkKeyword.value = ''
+    linkCandidates.value = []
+    linkSearchText.value = ''
+    linkError.value = ''
   }
-  linkSearching.value = false
-  linkKeyword.value = ''
-  linkCandidates.value = []
-  linkSearchText.value = ''
-  linkError.value = ''
   try {
     const result = await recordsRequest('/api/records/' + id + '/links')
+    if (silent && result.status === 404) {
+      if (version === linkPageVersion && authState.value === 'ready') readerRemoteDeleted.value = true
+      return
+    }
     if (!result.ok) throw new Error()
     const data = await result.json() as { record: ApiRecord, links: NoteLink[], tasks?: NoteTask[] }
     if (version !== linkPageVersion || authState.value !== 'ready') return
-    linkedRecord.value = formatRecord(data.record)
+    if (silent && editingId.value === id) return
+    const formatted = formatRecord(data.record)
+    linkedRecord.value = formatted
     noteLinks.value = data.links
     linkedTasks.value = data.tasks ?? []
+    readerRemoteDeleted.value = Boolean(formatted.deletedAt && activeView.value !== 'trash')
+    if (silent && prevReaderScroll !== null) {
+      await nextTick()
+      const container = splitReader.value ? readerHost.value : linkDialog.value
+      if (container) container.scrollTop = Math.min(prevReaderScroll, container.scrollHeight)
+    }
   } catch {
-    if (version === linkPageVersion && authState.value === 'ready') linkError.value = keepVisible ? '无法读取最新详情，正在显示列表中的内容。' : '无法打开这条记录。'
+    if (!silent && version === linkPageVersion && authState.value === 'ready') linkError.value = keepVisible ? '无法读取最新详情，正在显示列表中的内容。' : '无法打开这条记录。'
   } finally {
-    if (version === linkPageVersion) linkLoading.value = false
+    if (!silent && version === linkPageVersion) linkLoading.value = false
   }
 }
 
@@ -3296,19 +3510,21 @@ function isOverdue(task: NoteTask) {
   return Boolean(task.due_time && task.due_time < clockTime)
 }
 
-async function loadTasks() {
+async function loadTasks(silent = false) {
   const request = ++taskRequest
-  tasksLoading.value = true
-  tasksLoadError.value = ''
+  if (!silent) {
+    tasksLoading.value = true
+    tasksLoadError.value = ''
+  }
   try {
     const response = await recordsRequest('/api/tasks')
     if (!response.ok) throw new Error()
     const result = await response.json() as { tasks: NoteTask[] }
     if (request === taskRequest && authState.value === 'ready') allTasks.value = result.tasks
   } catch {
-    if (request === taskRequest && authState.value === 'ready') tasksLoadError.value = '无法读取待办事项。'
+    if (!silent && request === taskRequest && authState.value === 'ready') tasksLoadError.value = '无法读取待办事项。'
   } finally {
-    if (request === taskRequest) tasksLoading.value = false
+    if (!silent && request === taskRequest) tasksLoading.value = false
   }
 }
 
@@ -3386,6 +3602,88 @@ async function changeTask(task: NoteTask, remove = false) {
   }
 }
 
+function isSyncDraftProtected(): boolean {
+  if (editingId.value !== null || isSavingEdit.value) return true
+  if (editingTaskId.value !== null) return true
+  if (dailyReviewBusy.value) return true
+  if (reviewDialog.value?.open && (reviewEditing.value || dailyReviewChanged.value)) return true
+  if (captureDialog.value?.open && hasCaptureDraft.value) return true
+  return false
+}
+
+async function applySilentSyncRefresh() {
+  if (authState.value !== 'ready' || isSyncDraftProtected()) return
+  const prevWindowScrollY = typeof window !== 'undefined' ? window.scrollY : 0
+  const jobs: Promise<unknown>[] = []
+  timerRevision.value++
+  if (activeView.value === 'tasks') {
+    jobs.push(loadTasks(true))
+    if (timerHub.value) jobs.push(timerHub.value.refresh())
+  } else if (activeView.value === 'settings') {
+    jobs.push(loadSettingsOverview(), loadCategories())
+  } else if (activeView.value === 'attachments') {
+    jobs.push(loadAttachmentLibrary())
+  } else {
+    jobs.push(loadRecords(undefined, true), loadCategories())
+    if (calendarVisible.value && !reviewEditing.value && !dailyReviewChanged.value) {
+      jobs.push(loadDailyReview(selectedDay.value, true))
+    }
+  }
+  if (detailOpen.value && linkedRecord.value && editingId.value === null) {
+    jobs.push(loadLinkRecord(linkedRecord.value.id, true, true))
+  }
+  await Promise.allSettled(jobs)
+  syncDeferredNotice.value = ''
+  if (typeof window !== 'undefined' && prevWindowScrollY > 0) {
+    await nextTick()
+    window.scrollTo(window.scrollX, prevWindowScrollY)
+  }
+}
+
+async function handleRemoteChangeWhileEditing() {
+  if (authState.value !== 'ready') return
+  if (editingId.value !== null) {
+    await peekRemoteRecord(editingId.value, false)
+  }
+  if (reviewDialog.value?.open && (reviewEditing.value || dailyReviewChanged.value)) {
+    await peekRemoteReview(selectedDay.value, false)
+  }
+  if (!editRemoteConflict.value && !reviewRemoteConflict.value) {
+    syncDeferredNotice.value = '检测到其他设备同步了新内容，当前编辑草稿已受保护；保存或结束编辑后将自动刷新。'
+  }
+}
+
+const syncWatcher = createSyncWatcher({
+  fetchStatus: () => syncRequest<SyncStatus>(recordsRequest, '/status'),
+  isDraftProtected: isSyncDraftProtected,
+  onStatus: next => {
+    appSyncStatus.value = next
+  },
+  onRemoteChangeSafe: applySilentSyncRefresh,
+  onRemoteChangeWhileEditing: handleRemoteChangeWhileEditing,
+  intervalMs: 4000
+})
+
+watch([authState, syncIntegratedAvailable], ([auth, integrated]) => {
+  if (auth === 'ready' && integrated) {
+    syncWatcher.start()
+  } else {
+    syncWatcher.stop()
+  }
+})
+
+watch(editingTaskId, (nextId, prevId) => {
+  if (prevId !== null && nextId === null) {
+    void syncWatcher.flushDeferredRefresh()
+  }
+})
+
+function handleSyncVisibilityChange() {
+  if (!document.hidden && authState.value === 'ready' && syncIntegratedAvailable.value && syncWatcher.getState().polling) {
+    void syncWatcher.pollNow()
+  }
+}
+
 const nativeHost = typeof window === 'undefined' ? undefined : (window as Window & {chrome?:{webview?:{postMessage:(s:string)=>void}}}).chrome?.webview
 const desktopVersion = ref('')
 onMounted(() => {
@@ -3411,14 +3709,17 @@ onMounted(() => {
   window.addEventListener('keydown', focusLibrarySearch)
   window.addEventListener('keydown', shortcutNewNote)
   document.addEventListener('pointerdown', closeMenusOutside)
+  document.addEventListener('visibilitychange', handleSyncVisibilityChange)
 })
 onUnmounted(() => {
+  syncWatcher.stop()
   clearInterval(taskClockTimer)
   readerMedia?.removeEventListener('change', updateReaderWidth)
   compactReaderMedia?.removeEventListener('change', updateReaderWidth)
   window.removeEventListener('keydown', focusLibrarySearch)
   window.removeEventListener('keydown', shortcutNewNote)
   document.removeEventListener('pointerdown', closeMenusOutside)
+  document.removeEventListener('visibilitychange', handleSyncVisibilityChange)
 })
 
 </script>
@@ -3540,7 +3841,10 @@ onUnmounted(() => {
             :active="activeView === 'settings' && settingsGroup === '设备与同步'"
             :integrated="syncIntegratedAvailable"
             :sync-lab-available="syncLabAvailable"
-            @data-changed="handleSyncDataChanged"
+            :shared-status="appSyncStatus"
+            :managed-polling="true"
+            @status-updated="handleSyncStatusUpdated"
+            @request-status="handleSyncStatusRequest"
             @open-legacy="openLabSync"
           />
           <section v-if="settingsGroup === '关于知己'" class="settings-section">
@@ -4324,6 +4628,7 @@ onUnmounted(() => {
       </dialog>
       <dialog ref="reviewDialog" class="links-dialog compose-dialog" aria-labelledby="daily-review-heading"
         :style="reviewWindowWidth ? { width: 'min(' + reviewWindowWidth + 'px, calc(100% - 24px))' } : undefined"
+        @close="handleReviewDialogClosed"
         @cancel="dailyReviewBusy && $event.preventDefault()">
         <div class="links-toolbar">
           <div><h2 id="daily-review-heading">每日回顾</h2><button v-if="timerHub?.active" type="button" class="modal-focus-entry" :aria-label="'打开当前计时：'+timerHub.active.title" @click="timerHub.open(timerHub.active.task_id,timerHub.active.title)">当前计时</button><p class="section-description" aria-live="polite">{{ selectedDay }} · {{ selectedDayLabel }}</p></div>
@@ -4360,7 +4665,16 @@ onUnmounted(() => {
           <p class="search-error" role="alert">{{ dailyReviewError }}</p>
           <button type="button" class="search-clear" @click="loadDailyReview(selectedDay)">重试</button>
         </div>
-        <form v-if="showReviewEditor" class="capture-form" @submit.prevent="saveReviewForDay">
+        <form v-if="showReviewEditor" class="capture-form" @submit.prevent="saveReviewForDay()">
+          <div v-if="reviewRemoteConflict && reviewRemoteConflict.day === selectedDay" class="sync-draft-banner" role="alert">
+            <p>检测到其他设备同步更新了这天的每日回顾，你当前的草稿已受保护未被覆盖。</p>
+            <div class="sync-draft-banner-actions">
+              <button type="button" class="search-submit" :disabled="dailyReviewBusy" @click="loadLatestReviewForDay">载入最新版本</button>
+              <button v-if="reviewRemoteConflict.fromSave" type="button" class="search-clear" :disabled="dailyReviewBusy" @click="saveReviewForDay(true)">仍以当前草稿覆盖保存</button>
+              <button type="button" class="note-toolbar-text" :disabled="dailyReviewBusy" @click="reviewRemoteConflict = null">稍后处理</button>
+            </div>
+          </div>
+          <p v-else-if="syncDeferredNotice" class="sync-draft-note" role="status">{{ syncDeferredNotice }}</p>
           <div class="capture-note-fields">
             <div class="writing-tools" role="group" aria-label="正文格式">
               <button v-for="tool in writingTools" :key="tool.label" type="button" class="note-toolbar-text"
@@ -4488,8 +4802,29 @@ onUnmounted(() => {
         <p v-if="linkError" class="search-error" role="alert">{{ linkError }}</p>
         <div v-if="linkedRecord" class="note-reader-main">
           <p v-if="readerOutsideCurrentPage" class="reader-context-status" role="status">这篇笔记不在当前列表页，仍可继续阅读。</p>
+          <p v-if="readerRemoteDeleted && editingId === null" class="sync-draft-note" role="status">当前阅读的笔记已在其他设备删除。</p>
 
           <div v-if="editingId === linkedRecord.id" class="edit-form">
+            <div v-if="editRemoteConflict" class="sync-draft-banner" role="alert">
+              <p v-if="editRemoteConflict.kind === 'deleted'">
+                检测到其他设备已删除这篇笔记，你当前的草稿已保留在编辑器中，不会被自动清空。
+              </p>
+              <p v-else>
+                检测到其他设备同步更新了这篇笔记，你当前的草稿已受保护未被覆盖。
+              </p>
+              <div class="sync-draft-banner-actions">
+                <button v-if="editRemoteConflict.kind === 'modified'" type="button" class="search-submit" :disabled="isSavingEdit" @click="loadLatestNoteForEdit">
+                  载入最新版本
+                </button>
+                <button v-if="editRemoteConflict.kind === 'modified' && editRemoteConflict.fromSave" type="button" class="search-clear" :disabled="isSavingEdit" @click="saveEdit(linkedRecord.id, true)">
+                  仍以当前草稿覆盖保存
+                </button>
+                <button type="button" class="note-toolbar-text" :disabled="isSavingEdit" @click="editRemoteConflict = null">
+                  稍后处理
+                </button>
+              </div>
+            </div>
+            <p v-else-if="syncDeferredNotice" class="sync-draft-note" role="status">{{ syncDeferredNotice }}</p>
 
             <div v-if="suggestion" class="suggestion-panel">
               <strong>整理建议</strong>
@@ -7558,6 +7893,33 @@ dialog.note-detail-dialog[open]:has(.edit-form) { max-height: calc(100dvh - 24px
 .note-paper .linked-content { max-width: 72ch; }
 .compose-dialog .writing-tools { gap: 4px; flex-wrap: wrap; }
 .compose-dialog .capture-footer button[type="submit"] { min-height: 40px; }
+.sync-draft-banner {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  margin-bottom: 10px;
+  border: 1px solid #d4b28e;
+  border-radius: var(--zh-radius-sm);
+  background: #fbf2e9;
+  color: #6f4017;
+  font-size: var(--zh-ui);
+  line-height: 1.5;
+}
+.sync-draft-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sync-draft-note {
+  padding: 8px 11px;
+  margin-bottom: 10px;
+  border: 1px solid #c9d8d2;
+  border-radius: var(--zh-radius-sm);
+  background: var(--zh-selected);
+  color: var(--zh-accent);
+  font-size: var(--zh-ui);
+}
 @media (hover: hover) and (pointer: fine) {
   .record-secondary-action { opacity: .55; }
   .record-item:hover .record-secondary-action,

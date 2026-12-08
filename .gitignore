@@ -39,6 +39,7 @@
 !/preview-backend/qr_local.py
 !/preview-backend/sync_runtime.py
 !/preview-backend/test_sync_runtime.py
+!/preview-backend/test_version_guard.py
 !/mobile/
 !/docs/
 /docs/*

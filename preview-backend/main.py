@@ -370,6 +370,7 @@ class RecordUpdate(BaseModel):
     category: str | None = Field(default=None, max_length=50)
     tags: list[str] | None = None
     attachment_ids: list[str] = Field(default_factory=list, max_length=50)
+    expected_updated_at: str | None = None
 
 
 # ==============================
@@ -451,7 +452,7 @@ def insert_record(conn, record: RecordCreate):
         VALUES (?, ?, ?, ?, ?, ?)
     """, (content, category, created_at, title, created_at, note_date))
     return {"id": cursor.lastrowid, "content": content, "category": category,
-            "title": title, "created_at": created_at, "note_date": note_date}
+            "title": title, "created_at": created_at, "updated_at": created_at, "note_date": note_date}
 
 
 @app.post("/api/records", dependencies=[Depends(require_session)])
@@ -531,6 +532,8 @@ def save_record_version(conn, record, captured_at):
 def update_record(record_id: int, record: RecordUpdate):
 
     updates = record.model_dump(exclude_unset=True)
+    check_version = "expected_updated_at" in record.model_fields_set
+    expected_updated_at = updates.pop("expected_updated_at", None)
     attachment_ids = updates.pop('attachment_ids', [])
     if updates.get("note_date") is not None:
         updates["note_date"] = updates["note_date"].isoformat()
@@ -600,6 +603,13 @@ def update_record(record_id: int, record: RecordUpdate):
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         previous = active_record(conn, record_id)
+        if check_version:
+            current_updated = previous["updated_at"] or previous["created_at"] or ""
+            if current_updated != (expected_updated_at or ""):
+                raise HTTPException(
+                    status_code=409,
+                    detail="该笔记已在其他设备更新，为避免覆盖最新内容，已保留你当前的草稿。请查看最新版本后再保存。"
+                )
         attach_files(conn, record_id, attachment_ids)
         if any(field in updates and updates[field] != previous[field] for field in VERSION_FIELDS):
             save_record_version(conn, previous, updates["updated_at"])
@@ -995,6 +1005,7 @@ def move_notes_to_date(batch: NoteDateMove):
 
 class DailyReview(BaseModel):
     content: str = Field(max_length=10000)
+    expected_updated_at: str | None = None
 
 
 @app.get("/api/daily-reviews/{day}", dependencies=[Depends(require_session)])
@@ -1009,8 +1020,18 @@ def get_daily_review(day: date):
 def save_daily_review(day: date, review: DailyReview):
     key = day.isoformat()
     content = review.content.strip()
+    check_version = "expected_updated_at" in review.model_fields_set
     updated_at = datetime.now().astimezone().isoformat(timespec="seconds") if content else None
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if check_version:
+            existing = conn.execute("SELECT updated_at FROM daily_reviews WHERE day = ?", (key,)).fetchone()
+            current_updated = existing["updated_at"] if existing else None
+            if current_updated != review.expected_updated_at:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该日回顾已在其他设备更新，为避免覆盖最新内容，已保留你当前的草稿。请刷新查看最新版本后再保存。"
+                )
         if content:
             conn.execute("""
                 INSERT INTO daily_reviews (day, content, updated_at) VALUES (?, ?, ?)

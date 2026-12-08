@@ -20,19 +20,25 @@ const props = withDefaults(
     active: boolean
     integrated?: boolean
     syncLabAvailable?: boolean
+    sharedStatus?: SyncStatus | null
+    managedPolling?: boolean
   }>(),
   {
     integrated: true,
-    syncLabAvailable: false
+    syncLabAvailable: false,
+    sharedStatus: null,
+    managedPolling: false
   }
 )
 
 const emit = defineEmits<{
   'data-changed': []
+  'status-updated': [status: SyncStatus]
+  'request-status': []
   'open-legacy': []
 }>()
 
-const status = ref<SyncStatus | null>(null)
+const status = ref<SyncStatus | null>(props.sharedStatus ?? null)
 const pairInfo = ref<SyncPairInfo | null>(null)
 const conflictsOpen = ref(false)
 const loading = ref(false)
@@ -52,11 +58,14 @@ const statePresentation = computed(() => describeSyncState(status.value))
 const onlineCount = computed(() => status.value?.devices.filter(device => device.online).length ?? 0)
 const lastSyncLabel = computed(() => formatSyncTime(status.value?.last_sync_at))
 
-function applyStatus(next: SyncStatus) {
+function applyStatus(next: SyncStatus, fromParent = false) {
   const previousVersion = lastDataVersion
   status.value = next
   lastDataVersion = next.data_version
-  if (previousVersion !== null && next.data_version > previousVersion) {
+  if (!fromParent) {
+    emit('status-updated', next)
+  }
+  if (!props.managedPolling && previousVersion !== null && next.data_version > previousVersion) {
     emit('data-changed')
   }
 }
@@ -170,7 +179,7 @@ function handleConflictResolved(next: SyncStatus) {
 
 function startPolling() {
   stopPolling()
-  if (!props.integrated || !props.active) return
+  if (props.managedPolling || !props.integrated || !props.active) return
   pollTimer = setInterval(() => {
     if (props.active && !settingsBusy.value && !syncNowBusy.value) {
       void fetchStatus(true)
@@ -186,22 +195,38 @@ function stopPolling() {
 }
 
 watch(
-  () => props.active,
-  isActive => {
-    if (isActive) {
-      void fetchStatus(false)
-      startPolling()
-    } else {
-      stopPolling()
-    }
+  () => props.sharedStatus,
+  next => {
+    if (next) applyStatus(next, true)
+    else if (props.managedPolling) status.value = null
   },
   { immediate: true }
 )
 
+watch(
+  () => props.active,
+  isActive => {
+    if (isActive) {
+      if (props.managedPolling) {
+        emit('request-status')
+      } else {
+        void fetchStatus(false)
+        startPolling()
+      }
+    } else {
+      stopPolling()
+    }
+  }
+)
+
 onMounted(() => {
   if (props.active) {
-    void fetchStatus(false)
-    startPolling()
+    if (props.managedPolling) {
+      emit('request-status')
+    } else {
+      void fetchStatus(false)
+      startPolling()
+    }
   }
 })
 

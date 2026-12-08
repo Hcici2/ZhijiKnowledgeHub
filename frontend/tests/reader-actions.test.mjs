@@ -3,12 +3,20 @@ import fs from 'node:fs'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as syncMod from '../src/sync.ts'
+import * as syncWatcherMod from '../src/syncWatcher.ts'
 function load(file, props = {}, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'test', genDefaultAs: 'component' }).content
   const code = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const component = new Function('require', 'exports', code.replace('import.meta.env.DEV', 'true') + '\nreturn component')(
-    name => name === 'vue' ? { ...vue, onMounted() {}, onUnmounted() {} } : { default: '' }, {})
+    name => name === 'vue'
+      ? { ...vue, onMounted() {}, onUnmounted() {} }
+      : name === './syncWatcher'
+        ? syncWatcherMod
+        : name === './sync'
+          ? syncMod
+          : { default: '' }, {})
   return component.setup(props, { expose() {}, emit })
 }
 
