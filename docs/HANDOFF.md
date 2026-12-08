@@ -1,7 +1,7 @@
 # 知己 Knowledge Hub · 最新 AI 开发交接记录
 
 最后更新：2026-12-08  
-当前负责代理：Gemini（ZH-SYNC-003-C2 Windows 自动刷新与草稿保护）
+当前负责代理：Gemini（ZH-SYNC-003-C3-A Android 同步实时状态模型与协调器单测）
 
 ## 一、Git 状态快照
 
@@ -17,7 +17,8 @@
   - `d1538a1`（ZH-SYNC-003 第二阶段）：新增 Android 自动同步协调器 (`mobile/syncCoordinator.js`)，接入笔记保存/任务变更/网络恢复/回到前台触发与草稿延迟刷新 (`mobile/App.vue`、`mobile/TimeDesk.vue`、`KnowledgeStore.java`)，支持 CA 根指纹跨 IP 自动发现重连、仅 Wi-Fi 同步附件策略 (`LanSync.java`) 并引入离线二维码解码库 (`jsqr`)
   - `aafea0e`：补齐阶段一、阶段二交接记录与实测复核基线
   - `7fb14b8`（ZH-SYNC-003-C1）：在 Windows 设置中心实现统一灰绿色独立组件版「设备与同步」同步中心界面（`frontend/src/sync.ts`、`SyncCenter.vue`、`SyncPairingCard.vue`、`SyncConflictPanel.vue`），复用 `sync_runtime.py` 全套接口并补齐单元测试与隔离浏览器全流程验证
-  - 本次提交（ZH-SYNC-003-C2）：将同步数据版本监听提升至应用级（`frontend/src/syncWatcher.ts` + `App.vue` + `SyncCenter.vue` 去重轮询），实现知识库/阅读/待办/每日回顾静默自动刷新（保留选中笔记、搜索关键词、筛选条件、分页与滚动位置）、编辑草稿保护与远端更新提示，并在后端 `PUT /api/records/{id}` 与 `PUT /api/daily-reviews/{day}` 增加基于 `expected_updated_at` 的 HTTP 409 乐观版本校验，防止旧草稿静默覆盖远端修改
+  - `058ce55`（ZH-SYNC-003-C2）：将同步数据版本监听提升至应用级（`frontend/src/syncWatcher.ts` + `App.vue` + `SyncCenter.vue` 去重轮询），实现知识库/阅读/待办/每日回顾静默自动刷新（保留选中笔记、搜索关键词、筛选条件、分页与滚动位置）、编辑草稿保护与远端更新提示，并在后端 `PUT /api/records/{id}` 与 `PUT /api/daily-reviews/{day}` 增加基于 `expected_updated_at` 的 HTTP 409 乐观版本校验，防止旧草稿静默覆盖远端修改
+  - `f26cd88` / `80bee35` / `0eb898e`（ZH-SYNC-003-C3-A）：按本地 WIP 检查点分步重新实现移动端统一同步实时状态快照模型与协调器订阅能力（`mobile/syncState.js`、`mobile/syncCoordinator.js`、`mobile/tests/sync.test.mjs`），未改动 `SyncCenter.vue` 界面，定向单测 10/10 通过
 - **正式主干参考**：`origin/main` 保持在 `ec0f3af`（v0.3.1），**未做任何改动**
 - **本地工作区**：干净，隔离构建产物目录（如 `release/sync-lab-0.1.6/`）已由 `.gitignore` 忽略。
 
@@ -53,10 +54,17 @@
      - 后端乐观版本校验单测 `preview-backend/test_version_guard.py` **1/1** 通过。
      - `frontend` 构建（`vue-tsc -b && vite build`）通过，前端单元测试 **27/27** 通过（含新增 `frontend/tests/sync-watcher.test.mjs` 4 项与 `sync.test.mjs` 5 项）。
      - 隔离本地预览（`http://127.0.0.1:18769`，独立临时库）真实浏览器 + 真实本地 HTTPS `/pair` + `/exchange` 联调实测通过：知识库自动出现手机新增笔记、阅读中笔记自动热更新、编辑中草稿不被远端修改覆盖并弹出提示、保存旧草稿返回 HTTP 409 不静默覆盖、搜索关键词/筛选条件/选中笔记在自动刷新后保持不重置、`/api/sync/status` 单通道节拍无并发突发、退出登录后请求立即归零。
-5. **当前尚未完成（统一沿用既定编号）**：
-   - **C3**：Android 同步中心界面（升级 `mobile/SyncCenter.vue` 消费 `syncCoordinator.js` 实时状态、自动同步/自动重连/仅 Wi-Fi 同步附件开关与统一灰绿卡片）。
+5. **第三阶段子任务 C3-A（Android 同步实时状态与协调器定向测试，本次已完成）**：
+   - 背景说明：上一轮因 API TLS 网络异常中断且原未提交代码已被回滚，经授权在 `058ce55` 基线上仅限 `mobile/syncState.js`、`mobile/syncCoordinator.js`、`mobile/tests/sync.test.mjs` 最小范围重新实现，并严格按本地 Git WIP 检查点保存（`f26cd88` → `80bee35` → `0eb898e`）。
+   - `mobile/syncState.js`：保留原有 `validateInvite`、`classifySyncError`、`describeUnpairResult` 兼容接口；新增 8 态统一快照派生函数 `deriveSyncSnapshot`（`unpaired` / `connected` / `syncing` / `retrying` / `offline` / `revoked` / `protocol_error` / `conflict`）、可靠待同步数量与最近成功同步时间解析（`parsePendingCount` / `parseLastSuccessAt`，无可靠数据时返回 `null` 并格式化为「未知」，不将失败记录误算为成功时间）及人类可读文案与退避重试提示。
+   - `mobile/syncCoordinator.js`：保留既有防抖合并、单飞互斥、指数退避、致命错误暂停与草稿保护延迟刷新逻辑及所有原有返回接口；新增 `subscribe`、`getSnapshot`、`refreshStatus`、`applyStatus`、`onSnapshot` 与可注入时钟 `now`，向后续同步中心提供统一可订阅实时状态。
+   - **已验证证据**：
+     - 定向单元测试 `node --test mobile/tests/sync.test.mjs`：**10/10 通过**（覆盖原有 3 项 + 8 态快照派生、待同步/最近成功时间未知回退、订阅与状态同步、防抖/单飞排队、指数退避/致命错误暂停与恢复、草稿保护延迟刷新、关闭自动同步守卫）。
+     - 本轮按约束**未**修改 `mobile/SyncCenter.vue`、**未**运行完整项目回归测试、**未**构建前端/APK。
+6. **当前尚未完成（统一沿用既定编号）**：
+   - **C3-B**：升级 Android `mobile/SyncCenter.vue` 界面（消费 `syncCoordinator.js` 的 `subscribe`/`getSnapshot`/`applyStatus` 实时状态、自动同步/自动重连/仅 Wi-Fi 同步附件开关与统一灰绿卡片）。
    - **C4**：手机扫码配对（接入离线 `jsqr` 相机扫码与相册识别配对流程）。
-   - **D1 专项测试任务**：同步状态统计准确性、最近成功同步时间（`last_sync_at` 与设备在线/待同步计数一致性）、以及自动同步协调器/断网恢复/CA 跨 IP 重发现/冲突保护/草稿安全全套回归测试。
+   - **D1 专项测试任务**：同步状态统计准确性、最近成功同步时间（`last_sync_at` 与设备在线/待同步计数一致性）、以及断网恢复/CA 跨 IP 重发现/冲突保护/草稿安全全套回归与跨实现 TLS 联调测试。
 
 ## 三、可复用开发环境与构建/测试方法
 
@@ -101,7 +109,7 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 
 ## 五、剩余任务与下一步最小操作
 
-1. **C3（下一步最小任务）**：升级 Android 端 `mobile/SyncCenter.vue` 与相关接入（消费 `syncCoordinator.js` 实时状态、自动同步/重连/仅 Wi-Fi 同步附件开关、统一灰绿视觉卡片），完成后提交并推送。
+1. **C3-B（下一步最小任务）**：升级 Android 端 `mobile/SyncCenter.vue` 界面（消费 `syncCoordinator.js` 已提供的实时状态快照与 `subscribe`/`applyStatus`，补齐自动同步/自动重连/仅 Wi-Fi 同步附件开关与统一灰绿视觉卡片），完成后验证移动端构建与单测并提交推送。
 2. **C4**：完成 Android 端手机扫码配对（基于已引入的离线 `jsqr`）。
 3. **D1（第四阶段专项测试与回归）**：
    - 专项核查并验证「同步状态统计准确性及最近成功同步时间」问题（如无设备或仅失败事件时的 `last_sync_at`、在线窗口与待同步计数准确性）。
