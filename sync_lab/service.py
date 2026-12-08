@@ -12,7 +12,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from journal import enable, exchange, guid, transaction
 
 def digest(value):
@@ -24,40 +24,99 @@ def private_address(value):
         raise ValueError("请选择本机局域网 IPv4 地址")
     return addr
 
+def _ensure_ca(root):
+    ca_key_file=root/"tls-ca-key.pem"
+    ca_cert_file=root/"tls-ca.pem"
+    if ca_key_file.exists() and ca_cert_file.exists():
+        ca_key=serialization.load_pem_private_key(ca_key_file.read_bytes(),None)
+        ca_cert=x509.load_pem_x509_certificate(ca_cert_file.read_bytes())
+        return ca_key,ca_cert,ca_cert_file
+    ca_key=ec.generate_private_key(ec.SECP256R1())
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Zhiji Local Sync Root")])
+    now=dt.datetime.now(dt.timezone.utc)
+    ca_cert=(x509.CertificateBuilder()
+             .subject_name(name).issuer_name(name).public_key(ca_key.public_key())
+             .serial_number(x509.random_serial_number())
+             .not_valid_before(now-dt.timedelta(minutes=5))
+             .not_valid_after(now+dt.timedelta(days=3650))
+             .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),False)
+             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),False)
+             .add_extension(x509.BasicConstraints(ca=True,path_length=0),True)
+             .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=False,
+                                          data_encipherment=False,key_agreement=False,key_cert_sign=True,
+                                          crl_sign=True,encipher_only=False,decipher_only=False),True)
+             .sign(ca_key,hashes.SHA256()))
+    ca_key_file.write_bytes(ca_key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    ca_cert_file.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    return ca_key,ca_cert,ca_cert_file
+
 def certificate(root,addr):
-    keyfile=root/"tls-key.pem";certfile=root/("tls-"+str(addr)+".pem")
+    root=Path(root)
+    ca_key,ca_cert,ca_cert_file=_ensure_ca(root)
+    keyfile=root/"tls-key.pem"
+    chainfile=root/("tls-"+str(addr)+".pem")
     if keyfile.exists():
         key=serialization.load_pem_private_key(keyfile.read_bytes(),None)
     else:
         key=ec.generate_private_key(ec.SECP256R1())
-        with keyfile.open("xb") as f:f.write(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
-    if not certfile.exists():
-        name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Zhiji Sync Lab")])
+        with keyfile.open("xb") as f:
+            f.write(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    regenerate=True
+    if chainfile.exists():
+        try:
+            existing=x509.load_pem_x509_certificate(chainfile.read_bytes())
+            if existing.issuer==ca_cert.subject and existing.not_valid_after_utc>dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=7):
+                regenerate=False
+        except Exception:
+            regenerate=True
+    if regenerate:
+        name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Zhiji Local Sync")])
         now=dt.datetime.now(dt.timezone.utc)
-        cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-              .serial_number(x509.random_serial_number()).not_valid_before(now-dt.timedelta(minutes=5)).not_valid_after(now+dt.timedelta(days=365))
+        leaf=(x509.CertificateBuilder()
+              .subject_name(name).issuer_name(ca_cert.subject).public_key(key.public_key())
+              .serial_number(x509.random_serial_number())
+              .not_valid_before(now-dt.timedelta(minutes=5))
+              .not_valid_after(now+dt.timedelta(days=365))
               .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()),False)
-              .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()),False)
+              .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),False)
               .add_extension(x509.BasicConstraints(ca=False,path_length=None),True)
-              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(addr)]),False).sign(key,hashes.SHA256()))
-        certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    cert=x509.load_pem_x509_certificate(certfile.read_bytes())
-    return certfile,keyfile,cert.fingerprint(hashes.SHA256()).hex()
+              .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),False)
+              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(addr)]),False)
+              .sign(ca_key,hashes.SHA256()))
+        chainfile.write_bytes(leaf.public_bytes(serialization.Encoding.PEM)+ca_cert.public_bytes(serialization.Encoding.PEM))
+    pin=ca_cert.fingerprint(hashes.SHA256()).hex()
+    return chainfile,keyfile,pin,ca_cert_file
+
+def _ensure_meta_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS sync_events(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,device TEXT,direction TEXT,ok INTEGER NOT NULL,summary TEXT)")
+    cols={r[1] for r in db.execute("PRAGMA table_info(sync_devices)")}
+    if "name" not in cols:
+        db.execute("ALTER TABLE sync_devices ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+
+def _record_event(db,device,direction,ok,summary):
+    db.execute("INSERT INTO sync_events(at,device,direction,ok,summary) VALUES(?,?,?,?,?)",(int(time.time()*1000),device,direction,1 if ok else 0,summary))
+    db.execute("DELETE FROM sync_events WHERE id NOT IN (SELECT id FROM sync_events ORDER BY id DESC LIMIT 40)")
 
 class Service:
-    def __init__(self,root,address,port=0,dbpath=None):
+    def __init__(self,root,address,port=0,dbpath=None,on_activity=None):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
         self.db=Path(dbpath) if dbpath else self.root/"lab.sqlite";enable(self.db)
         with transaction(self.db) as db:
             objects.install(db)
+            _ensure_meta_tables(db)
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='note_tasks'").fetchone():native_rows.install(db)
+            self.library=db.execute("SELECT id FROM sync_info").fetchone()[0]
         address=private_address(address)
-        cert,key,self.pin=certificate(self.root,address)
+        cert,key,self.pin,self.ca_cert_file=certificate(self.root,address)
         self.lock=threading.Lock();self.invite=None
+        self.on_activity=on_activity
+        self.data_version=0
+        self.transfer_status=""
+        self.last_sync_at=0
         owner=self
         class Handler(BaseHTTPRequestHandler):
             def setup(self):
-                super().setup();self.connection.settimeout(10)
+                super().setup();self.connection.settimeout(12)
             def log_message(self,*args):pass
             def do_POST(self):
                 try:
@@ -65,22 +124,52 @@ class Service:
                     if not 1<=size<=2*1024*1024:raise ValueError("请求大小无效")
                     data=json.loads(self.rfile.read(size))
                     if self.path=="/pair":result=owner.pair(data)
-                    elif self.path in ("/exchange","/objects","/blob/put","/blob/get","/conflicts","/unpair"):
+                    elif self.path in ("/ping","/exchange","/objects","/blob/put","/blob/get","/conflicts","/unpair"):
+                        if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
+                        mutated=False
                         with transaction(owner.db) as db:
+                            _ensure_meta_tables(db)
                             device=db.execute("SELECT id FROM sync_devices WHERE token_hash=?",(digest(self.headers.get("Authorization","")),)).fetchone()
                             if not device:raise PermissionError()
-                            if self.path in ("/objects","/exchange"):native_rows.drain(owner.root,db)
-                            if self.path=="/blob/put":result=blobs.accept(owner.root,data["hash"],data)
-                            elif self.path=="/blob/get":result=blobs.read(owner.root,data["hash"],data["offset"])
-                            elif self.path=="/objects":result=objects.exchange(db,device[0],data)
-                            elif self.path=="/conflicts":
-                                if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
-                                native_rows.drain(owner.root,db)
-                                result=conflicts.handle(db,device[0],data)
-                            elif self.path=="/unpair":
-                                db.execute("DELETE FROM sync_devices WHERE id=?",(device[0],));result={"ok":True}
-                            else:result=exchange(db,device[0],data)
-                            db.execute("UPDATE sync_devices SET last_seen=? WHERE id=?",(int(time.time()),device[0]))
+                            dev_id=device[0]
+                            if self.path=="/ping":
+                                result={"protocol":1,"ok":True,"library":owner.library,"device":dev_id,"serverTime":int(time.time()*1000)}
+                            else:
+                                if self.path in ("/objects","/exchange"):native_rows.drain(owner.root,db)
+                                if self.path=="/blob/put":
+                                    result=blobs.accept(owner.root,data["hash"],data)
+                                    owner.transfer_status="" if result.get("complete") else f"接收附件 {result.get('offset',0)} / {data.get('size',0)} 字节"
+                                elif self.path=="/blob/get":
+                                    result=blobs.read(owner.root,data["hash"],data["offset"])
+                                    done=data["offset"]+len(result.get("data",""))>=result.get("size",0)
+                                    owner.transfer_status="" if done else f"发送附件 {data['offset']} / {result.get('size',0)} 字节"
+                                elif self.path=="/objects":
+                                    result=objects.exchange(db,dev_id,data)
+                                    if data.get("push"):
+                                        mutated=True
+                                        _record_event(db,dev_id,"push",True,"对象同步完成")
+                                elif self.path=="/conflicts":
+                                    native_rows.drain(owner.root,db)
+                                    result=conflicts.handle(db,dev_id,data)
+                                    if data.get("choice"):mutated=True
+                                elif self.path=="/unpair":
+                                    db.execute("DELETE FROM sync_devices WHERE id=?",(dev_id,))
+                                    _record_event(db,dev_id,"unpair",True,"设备已解除配对")
+                                    result={"protocol":1,"ok":True}
+                                else:
+                                    result=exchange(db,dev_id,data)
+                                    if data.get("push") or result.get("changes"):
+                                        mutated=bool(data.get("push"))
+                                        _record_event(db,dev_id,"sync",True,f"推送 {1 if data.get('push') else 0} / 下发 {len(result.get('changes',[]))}")
+                            now_sec=int(time.time())
+                            db.execute("UPDATE sync_devices SET last_seen=? WHERE id=?",(now_sec,dev_id))
+                        if self.path in ("/exchange","/objects","/conflicts") and (mutated or self.path=="/exchange"):
+                            owner.last_sync_at=int(time.time()*1000)
+                        if mutated:
+                            owner.data_version+=1
+                            if owner.on_activity:
+                                try:owner.on_activity("data_changed")
+                                except Exception:pass
                     else:self.send_error(404);return
                     raw=json.dumps(result,ensure_ascii=False).encode()
                     self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
@@ -94,7 +183,9 @@ class Service:
         threading.Thread(target=self.http.serve_forever,daemon=True).start()
     def invitation(self):
         code=secrets.token_urlsafe(24)
-        with self.lock:self.invite=(digest(code),time.monotonic()+180)
+        with self.lock:
+            expires=time.monotonic()+180
+            self.invite=(digest(code),expires)
         return f"ZH1|{self.address}|{self.port}|{self.pin}|{code}"
     def pair(self,data):
         if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
@@ -105,10 +196,13 @@ class Service:
             proof=data.get("identity")
             if proof is not None and not re.fullmatch("[a-f0-9]{64}",proof):raise ValueError("设备凭据无效")
             device=str(uuid.uuid5(uuid.NAMESPACE_OID,"zhiji:"+digest(proof))) if proof else guid()
+            name=str(data.get("deviceName","")).strip()[:64] or ("Android 设备 "+device[:6])
             token=secrets.token_urlsafe(32)
             with transaction(self.db) as db:
-                db.execute("INSERT OR REPLACE INTO sync_devices VALUES(?,?,?)",(device,digest("Bearer "+token),0))
+                _ensure_meta_tables(db)
+                db.execute("INSERT OR REPLACE INTO sync_devices(id,token_hash,last_seen,name) VALUES(?,?,?,?)",(device,digest("Bearer "+token),int(time.time()),name))
                 library=db.execute("SELECT id FROM sync_info").fetchone()[0]
+                _record_event(db,device,"pair",True,"完成安全配对："+name)
             self.invite=None
         return {"protocol":1,"device":device,"token":token,"library":library}
     def close(self):

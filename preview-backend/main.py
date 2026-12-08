@@ -53,9 +53,13 @@ async def lifespan(app):
 
     clock = asyncio.create_task(maintain_timers())
     cleanup = asyncio.create_task(maintain_trash())
+    if sync_runtime is not None:
+        sync_runtime.start_if_enabled()
     try:
         yield
     finally:
+        if sync_runtime is not None:
+            sync_runtime.stop(persist=False)
         cleanup.cancel()
         clock.cancel()
         with suppress(asyncio.CancelledError):
@@ -82,10 +86,16 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 @app.middleware("http")
 async def protect_browser_requests(request: Request, call_next):
     if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
-        if request.headers.get("origin") not in {
+        allowed_origins = {
             "http://127.0.0.1:8765", "http://localhost:5173", "http://127.0.0.1:5173",
-            "http://127.0.0.1:18766",
-        }.union([app.state.sync_lab_origin] if getattr(app.state,"sync_lab_origin",None) else []) or request.headers.get("sec-fetch-site") == "cross-site":
+            "http://127.0.0.1:18766", "http://127.0.0.1:18769",
+        }
+        test_port = os.environ.get("ZH_TEST_PORT")
+        if test_port and test_port.isdigit():
+            allowed_origins.add(f"http://127.0.0.1:{test_port}")
+        if getattr(app.state, "sync_lab_origin", None):
+            allowed_origins.add(app.state.sync_lab_origin)
+        if request.headers.get("origin") not in allowed_origins or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "请从本机知己页面操作。"}, status_code=403)
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
@@ -107,6 +117,12 @@ DB_PATH = DATA_DIR / "zhiji.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 auth_router, require_session = build_auth(DATA_DIR)
 app.include_router(auth_router)
+try:
+    from sync_runtime import SyncRuntime, create_sync_router
+    sync_runtime = SyncRuntime(DATA_DIR, DB_PATH)
+    app.include_router(create_sync_router(sync_runtime, require_session))
+except Exception:
+    sync_runtime = None
 frontend_dist = BASE_DIR.parent / "frontend" / "dist"
 
 
@@ -412,6 +428,7 @@ async def health_check():
         "service": "知己 Knowledge Hub",
         "desktop_ready": (frontend_dist / "index.html").is_file(),
         "sync_lab": bool(getattr(app.state,"sync_lab_origin",None)),
+        "sync_integrated": sync_runtime is not None,
         "desktop_instance": getattr(app.state, "desktop_instance", "")
     }
 

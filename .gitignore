@@ -36,6 +36,9 @@
 !/preview-backend/test_timer.py
 !/windows/
 !/preview-backend/test_timer_process.py
+!/preview-backend/qr_local.py
+!/preview-backend/sync_runtime.py
+!/preview-backend/test_sync_runtime.py
 !/mobile/
 !/docs/
 /docs/*
