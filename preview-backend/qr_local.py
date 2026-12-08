@@ -152,7 +152,7 @@ def _place_functions(size: int, ver: int, align: list[int]):
 
     for r in align:
         for c in align:
-            if func[r][c]:
+            if (r == align[0] and c == align[0]) or (r == align[0] and c == align[-1]) or (r == align[-1] and c == align[0]):
                 continue
             for dr in range(-2, 3):
                 for dc in range(-2, 3):
@@ -192,7 +192,7 @@ def _apply_format(grid: list[list[bool]], size: int, mask: int):
     for i in range(8):
         grid[8][size - 1 - i] = bool((bits >> i) & 1)
     for i in range(7):
-        grid[size - 7 + i][8] = bool((bits >> (14 - i)) & 1)
+        grid[size - 1 - i][8] = bool((bits >> (14 - i)) & 1)
 
 
 def _mask_bit(mask: int, r: int, c: int) -> bool:

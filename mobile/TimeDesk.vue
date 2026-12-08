@@ -2,7 +2,7 @@
 import {computed,ref,onMounted,onUnmounted,watch} from 'vue'
 import {native,vault} from './store.js'
 import {localDay,duration,clockText} from './deskTime.js'
-const props=defineProps(['mode','notes','noteFilter']),emit=defineEmits(['read','clear-filter'])
+const props=defineProps(['mode','notes','noteFilter']),emit=defineEmits(['read','clear-filter','changed'])
 const rows=ref([]),clock=ref({wall:Date.now(),elapsed:0,boot:-1}),busy=ref(false),error=ref(''),allowed=ref(false)
 const filter=ref(props.noteFilter?'关联任务':'未完成'),form=ref(null),details=ref(''),minutes=ref(25),timerMode=ref('正计时'),policy=ref('stop')
 const day=ref(localDay(Date.now())),body=ref(''),loaded=ref(false),dirty=ref(false)
@@ -32,7 +32,7 @@ async function act(op='read',args={}){
    const s=await vault.desk({op,...args});if(request!==sequence)return false;rows.value=s.rows;allowed.value=s.notifications
    anchor={wall:s.wall,elapsed:s.elapsed,boot:s.boot,device:s.device};at=performance.now();clock.value=anchor
    if(!loaded.value){loadReview();loaded.value=true}
-   if(op!=='read')error.value=''
+   if(op!=='read'){error.value='';emit('changed',op)}
    if(s.due)error.value='任务或计时已到提醒时间'
    return true
  }catch(e){error.value=e.message;return false}finally{if(op==='read')reading=false;else busy.value=false}
@@ -60,7 +60,8 @@ function offer(){
 function take(h){if(window.confirm('从现在起由本机继续这项任务？'))act('take',{id:h.task,offer:h.id})}
 function goNote(t){const n=noteFor(t);if(n)emit('read',n)}
 function leave(){if(busy.value)return false;return !(dirty.value || form.value) || confirm('放弃尚未保存的修改？')}
-defineExpose({leave})
+function isEditing(){return Boolean(dirty.value || form.value)}
+defineExpose({leave,refresh,isEditing})
 </script>
 <template><div class="desk">
 <p v-if="error" role="status">{{error}}</p>

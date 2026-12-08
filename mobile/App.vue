@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,native } from './store.js'
 import { changedLines } from './deskTime.js'
+import { createSyncCoordinator } from './syncCoordinator.js'
 import SyncCenter from "./SyncCenter.vue"
 import TimeDesk from './TimeDesk.vue'
 import Writer from './Writer.vue'
@@ -20,6 +21,7 @@ async function documents(op,extra={}){
     const state=await vault.choose({op,id:current.value,draft:raw,...extra})
     notes.value=state.notes
     if(state.draft){localStorage.setItem(draftKey,state.draft);await vault.draftReceived({draft:state.draft})}
+    if(op==='attach'||op==='restore')notifyDataChanged('attachment')
     message.value=op==='restore'?'资料已合并恢复':op==='backup'?'完整备份已导出':op==='attach'?'已添加附件':'附件已导出'
   })
 }
@@ -44,20 +46,43 @@ async function reloadNotes(){
   const state=await vault.read()
   notes.value=state.notes
   shared.value=state.shared||[]
+  if(deskPage.value && !deskPage.value.isEditing?.())deskPage.value.refresh?.()
 }
-let syncing=false
-async function idleSync(){
- if(!native||!ready.value||busy.value||draft.value||document.hidden||page.value!=='知识库'||syncing)return
- syncing=true
- try{
-   const state=await vault.lan({op:'status'})
-   if(state.auto&&state.peer){await vault.lan({op:'exchange'});if(!draft.value)await reloadNotes()}
- }catch{message.value='自动同步暂未完成；本机修改已保留。'}
- finally{syncing=false}
-}
-let syncInterval
-onMounted(()=>{syncInterval=setInterval(idleSync,60000)})
-onUnmounted(()=>clearInterval(syncInterval))
+const syncStatus=ref(null)
+const syncCoordinator=createSyncCoordinator({
+  readStatus:()=>vault.lan({op:'status'}),
+  runExchange:reason=>vault.lan({op:'exchange',reason}),
+  hasActiveDraft:()=>Boolean(draft.value || deskPage.value?.isEditing?.()),
+  isHidden:()=>typeof document!=='undefined'&&document.hidden,
+  onStatus:st=>{syncStatus.value=st},
+  onSynced:async()=>{await reloadNotes()},
+  onError:(info,reason,manual)=>{
+    if(!manual && (info.revoked || info.message.includes('Wi-Fi'))){
+      message.value=info.message
+    }
+  }
+})
+function notifyDataChanged(kind){if(native)syncCoordinator.notifyLocalChange(kind)}
+function handleOnline(){if(native&&ready.value)syncCoordinator.notifyNetworkAvailable()}
+function handleVisibility(){if(native&&ready.value&&!document.hidden)syncCoordinator.notifyForeground()}
+let lanListenerHandle=null
+onMounted(()=>{
+  window.addEventListener('online',handleOnline)
+  document.addEventListener('visibilitychange',handleVisibility)
+  if(native && typeof vault.addListener==='function'){
+    Promise.resolve(vault.addListener('lanTrigger',ev=>{
+      if(!ready.value)return
+      if(ev?.reason==='foreground')syncCoordinator.notifyForeground()
+      else syncCoordinator.notifyNetworkAvailable()
+    })).then(h=>{lanListenerHandle=h}).catch(()=>{})
+  }
+})
+onUnmounted(()=>{
+  syncCoordinator.destroy()
+  window.removeEventListener('online',handleOnline)
+  document.removeEventListener('visibilitychange',handleVisibility)
+  lanListenerHandle?.remove?.()
+})
 const deskPage=ref(null), password=ref('')
 async function secureArchive(op){
  const secret=password.value;password.value=''
@@ -95,6 +120,7 @@ watch(draft,(v,old)=>{
 function cancel(){
   if(localStorage.getItem(draftKey) && !confirm('放弃未保存的修改？'))return
   localStorage.removeItem(draftKey);draft.value=null;go(note.value?'阅读':'知识库')
+  if(native)void syncCoordinator.notifyDraftClosed()
 }
 function back(){
   if(busy.value)return true
@@ -126,6 +152,7 @@ onMounted(async()=>{
       message.value='已恢复上次草稿'
     }
     ready.value=true
+    if(native)void syncCoordinator.trigger({reason:'startup',manual:false})
   }catch(e){message.value='初始化失败，旧笔记已保留。'+e.message}
 })
 onUnmounted(()=>{delete window.zhijiBack})
@@ -134,10 +161,11 @@ async function run(fn){
   busy.value=true;message.value=''
   try{await fn()}catch(e){message.value=e.message||'操作失败，请重试'}finally{busy.value=false}
 }
-async function persist(rows){const s=await writeNotes(rows);notes.value=s.notes;if(s.shared)shared.value=s.shared}
+async function persist(rows){const s=await writeNotes(rows);notes.value=s.notes;if(s.shared)shared.value=s.shared;notifyDataChanged('note')}
 function save(){run(async()=>{
   const n={...draft.value,updated:Date.now()}
   await persist([n]);localStorage.removeItem(draftKey);draft.value=null;read(n)
+  if(native)void syncCoordinator.notifyDraftClosed()
 })}
 function confirmDetach(file){
   if(confirm('从笔记移除此附件？原件仍随历史版本保留。'))run(()=>persist([{...note.value,files:note.value.files.filter(f=>f.id!==file.id),updated:Date.now()}]))
@@ -189,10 +217,10 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <p v-if="ready&&!results.length">{{active.length?'没有匹配的笔记':'还没有笔记'}}</p><button v-if="!results.length&&(query||category||tag)" @click="clear">清除搜索与筛选</button></template>
 <article v-if="page==='阅读' && note"><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
 <button @click="documents('attach')">添加附件</button> <button @click="historyView">历史版本</button> <button @click="relatedTasks">关联任务</button></template><p><button class="danger" @click="remove">移入回收站</button></p></article>
-<TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read"/>
+<TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read" @changed="notifyDataChanged('desk')"/>
 <Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :templates="sharedTemplates" :disabled="busy"/>
 
-<SyncCenter v-if="native&&page==='设备与同步'" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
+<SyncCenter v-if="native&&page==='设备与同步'" :coordinator="syncCoordinator" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
 <template v-if="native"><small>完整备份含笔记、回收站、历史、附件、任务、计时、每日回顾和草稿。ZIP 未加密，请保存至可信位置。</small>
 <button class="setting" :disabled="busy||!ready" @click="collectUnused">清理无引用附件</button><button class="setting" :disabled="busy||!ready" @click="documents('backup')">导出完整备份</button>
 <button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。分段加密，解压资料上限 4 GiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>

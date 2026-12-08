@@ -20,12 +20,48 @@ import java.util.*;
 @CapacitorPlugin(name="KnowledgeStore")
 public class KnowledgeStore extends Plugin {
     private SQLiteOpenHelper helper;
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
     @Override public void load() {
         helper=Desk.database(getContext());
         // Clear private staging files left by a killed export/restore process.
         File stage=new File(getContext().getCacheDir(),"vault-staging");
         if(!stage.isDirectory())stage.mkdir();
         File[] leftovers=stage.listFiles();if(leftovers!=null)for(File f:leftovers)if(f.isFile())f.delete();
+        registerNetworkObserver();
+    }
+    private void registerNetworkObserver(){
+        try{
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if(cm==null)return;
+            netCallback=new android.net.ConnectivityManager.NetworkCallback(){
+                @Override public void onAvailable(android.net.Network network){
+                    JSObject ev=new JSObject();ev.put("reason","network");ev.put("wifi",LanSync.isOnWifi(getContext()));
+                    notifyListeners("lanTrigger",ev);
+                }
+                @Override public void onCapabilitiesChanged(android.net.Network network,android.net.NetworkCapabilities caps){
+                    if(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)){
+                        JSObject ev=new JSObject();ev.put("reason","wifi");ev.put("wifi",true);
+                        notifyListeners("lanTrigger",ev);
+                    }
+                }
+            };
+            cm.registerDefaultNetworkCallback(netCallback);
+        }catch(Exception ignored){}
+    }
+    @Override protected void handleOnResume(){
+        super.handleOnResume();
+        JSObject ev=new JSObject();ev.put("reason","foreground");ev.put("wifi",LanSync.isOnWifi(getContext()));
+        notifyListeners("lanTrigger",ev);
+    }
+    @Override protected void handleOnDestroy(){
+        if(netCallback!=null){
+            try{
+                android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                if(cm!=null)cm.unregisterNetworkCallback(netCallback);
+            }catch(Exception ignored){}
+            netCallback=null;
+        }
+        super.handleOnDestroy();
     }
     private final java.util.concurrent.ExecutorService syncWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     @PluginMethod public void lan(PluginCall call){
