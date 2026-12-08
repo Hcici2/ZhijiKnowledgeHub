@@ -29,10 +29,17 @@ public class DeskAlarm extends BroadcastReceiver {
     static synchronized JSONObject process(Context ctx,SQLiteDatabase db,String op,JSONObject args)throws Exception{
         Desk.Clock t=new Desk.Clock(ctx);long delay=Long.MAX_VALUE;boolean due;
         JSONArray rows;
+        // Commit expiry independently so an obsolete pause/end cannot roll it back.
+        db.beginTransaction();
+        try{due=Desk.reconcile(db,t);db.setTransactionSuccessful();}finally{db.endTransaction();}
         db.beginTransaction();
         try{
-            due=Desk.reconcile(db,t);
-            Desk.command(db,op,args,t);
+            boolean superseded=false;
+            if(due && args.has("run") && java.util.Arrays.asList("pause","resume","end","offer").contains(op)){
+                JSONObject current=Desk.active(db);
+                superseded=current==null||!args.optString("run").equals(current.optString("id"));
+            }
+            if(!superseded)Desk.command(db,op,args,t);
             rows=Desk.all(db);
             for(int i=0;i<rows.length();i++){
                 JSONObject d=rows.getJSONObject(i);

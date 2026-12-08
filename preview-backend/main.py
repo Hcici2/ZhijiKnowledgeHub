@@ -85,7 +85,7 @@ async def protect_browser_requests(request: Request, call_next):
         if request.headers.get("origin") not in {
             "http://127.0.0.1:8765", "http://localhost:5173", "http://127.0.0.1:5173",
             "http://127.0.0.1:18766",
-        } or request.headers.get("sec-fetch-site") == "cross-site":
+        }.union([app.state.sync_lab_origin] if getattr(app.state,"sync_lab_origin",None) else []) or request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "请从本机知己页面操作。"}, status_code=403)
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
@@ -377,6 +377,7 @@ async def health_check():
         "message": "知己后台运行正常",
         "service": "知己 Knowledge Hub",
         "desktop_ready": (frontend_dist / "index.html").is_file(),
+        "sync_lab": bool(getattr(app.state,"sync_lab_origin",None)),
         "desktop_instance": getattr(app.state, "desktop_instance", "")
     }
 

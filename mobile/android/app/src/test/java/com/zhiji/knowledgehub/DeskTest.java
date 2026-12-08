@@ -137,13 +137,26 @@ public class DeskTest {
         Desk.Clock other=new Desk.Clock(11000,99000,4);other.device="other-device";
         assertEquals(1000,Desk.length(s,other));
     }
+    @Test public void streamingAndLegacyBackupRoundTrip()throws Exception{
+        File src=File.createTempFile("source","zip"),enc=File.createTempFile("sealed","bin"),dst=File.createTempFile("restore","zip");
+        try{
+            java.nio.file.Files.write(src.toPath(),new byte[]{7,5,3});
+            try(OutputStream out=new FileOutputStream(enc)){SealedBackup.encryptLegacy(src,out,"synthetic-password");}
+            try(InputStream in=new FileInputStream(enc)){SealedBackup.decrypt(in,dst,"synthetic-password");}
+            assertArrayEquals(java.nio.file.Files.readAllBytes(src.toPath()),java.nio.file.Files.readAllBytes(dst.toPath()));
+            try(RandomAccessFile f=new RandomAccessFile(src,"rw")){f.setLength(26L*1024*1024);f.seek(f.length()-1);f.write(94);}
+            try(OutputStream out=new FileOutputStream(enc)){SealedBackup.encrypt(src,out,"synthetic-password");}
+            try(InputStream in=new FileInputStream(enc)){SealedBackup.decrypt(in,dst,"synthetic-password");}
+            assertArrayEquals(java.nio.file.Files.readAllBytes(src.toPath()),java.nio.file.Files.readAllBytes(dst.toPath()));
+        }finally{src.delete();enc.delete();dst.delete();}
+    }
     @Test public void authenticatedRecoveryRejectsTamper()throws Exception{
         File src=File.createTempFile("source","zip"),dst=File.createTempFile("restore","zip");
         try{try(FileOutputStream f=new FileOutputStream(src)){f.write(new byte[32000]);}
             ByteArrayOutputStream out=new ByteArrayOutputStream();SealedBackup.encrypt(src,out,"synthetic-password");
             byte[] bytes=out.toByteArray();SealedBackup.decrypt(new ByteArrayInputStream(bytes),dst,"synthetic-password");assertEquals(src.length(),dst.length());
             bytes[bytes.length-1]^=1;
-            try{SealedBackup.decrypt(new ByteArrayInputStream(bytes),dst,"synthetic-password");fail();}catch(java.security.GeneralSecurityException expected){}
+            try{SealedBackup.decrypt(new ByteArrayInputStream(bytes),dst,"synthetic-password");fail();}catch(java.security.GeneralSecurityException|IOException expected){}
         }finally{src.delete();dst.delete();}
     }
 }

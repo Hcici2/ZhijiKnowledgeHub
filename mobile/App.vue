@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,native } from './store.js'
 import { changedLines } from './deskTime.js'
+import SyncCenter from "./SyncCenter.vue"
 import TimeDesk from './TimeDesk.vue'
 import Writer from './Writer.vue'
 import MatchText from './MatchText.vue'
@@ -39,6 +40,20 @@ function collectUnused(){
 }
 const taskNote=ref('')
 function relatedTasks(){go('任务');taskNote.value=current.value}
+async function reloadNotes(){notes.value=(await vault.read()).notes}
+let syncing=false
+async function idleSync(){
+ if(!native||!ready.value||busy.value||draft.value||document.hidden||page.value!=='知识库'||syncing)return
+ syncing=true
+ try{
+   const state=await vault.lan({op:'status'})
+   if(state.auto&&state.peer){await vault.lan({op:'exchange'});if(!draft.value)await reloadNotes()}
+ }catch{message.value='自动同步暂未完成；本机修改已保留。'}
+ finally{syncing=false}
+}
+let syncInterval
+onMounted(()=>{syncInterval=setInterval(idleSync,60000)})
+onUnmounted(()=>clearInterval(syncInterval))
 const deskPage=ref(null), password=ref('')
 async function secureArchive(op){
  const secret=password.value;password.value=''
@@ -75,7 +90,7 @@ function back(){
   if(page.value==='历史版本'){if(revision.value)revision.value=null;else go('阅读');return true}
   if(draft.value)cancel()
   else if(page.value==='知识库'){if(filters.value)filters.value=false;else return false}
-  else if(['回收站','分类与标签'].includes(page.value))go('设置')
+  else if(['回收站','分类与标签','设备与同步'].includes(page.value))go('设置')
   else go('知识库')
   return true
 }
@@ -165,10 +180,10 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read"/>
 <Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :disabled="busy"/>
 
-<template v-if="page==='设置'"><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
+<SyncCenter v-if="native&&page==='设备与同步'" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
 <template v-if="native"><small>完整备份含笔记、回收站、历史、附件、任务、计时、每日回顾和草稿。ZIP 未加密，请保存至可信位置。</small>
 <button class="setting" :disabled="busy||!ready" @click="collectUnused">清理无引用附件</button><button class="setting" :disabled="busy||!ready" @click="documents('backup')">导出完整备份</button>
-<button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。加密 ZIP 内容上限 24 MiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
+<button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。分段加密，解压资料上限 4 GiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
 <template v-if="page==='分类与标签'"><label>管理项目<select v-model="kind" @change="term=''"><option>分类</option><option>标签</option></select></label><label>选择原名称<select v-model="term"><option value="">请选择</option><option v-for="s in (kind==='分类'?categories:tags)">{{s}}</option></select></label><label>新名称<input v-model="replacement" placeholder="留空将移除该项"></label><button :disabled="!term||busy" @click="rename">应用修改</button><p><small>写笔记时可直接添加新的分类和标签。</small></p></template>
 <template v-if="page==='历史版本'"><template v-if="revision"><h2>{{revision.document.title||'未命名笔记'}}</h2><div class="body">{{revision.document.body}}</div><details><summary>与当前版本对照</summary><strong>当前标题</strong><p>{{note.title}}</p><div v-for="change in changedLines(revision.document.body,note.body)" :key="change.label"><strong>{{change.label}}</strong><pre class="body">{{change.text}}</pre></div></details><button @click="applyVersion(revision)">恢复此版本</button></template><template v-else><p v-if="!revisions.length">修改笔记后，可在这里查看之前的版本。</p><button class="entry" v-for="r in revisions" :key="r.id" @click="revision=r"><strong>{{r.document.title||'未命名笔记'}}</strong><span>{{r.document.body}}</span><small>{{fullDate(r.at)}}</small></button></template></template>
 <template v-if="page==='回收站'"><p v-if="!trash.length">回收站为空</p><div class="setting" v-for="n in trash" :key="n.id"><strong>{{n.title||n.body.split('\n')[0]}}</strong><button :disabled="busy" @click="run(()=>persist([{...n,deleted:0,updated:Date.now()}]))">恢复</button></div></template>

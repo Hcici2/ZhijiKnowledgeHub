@@ -1,0 +1,180 @@
+"""Project supported native Windows rows into protocol entities. All writes use the caller's SQLite transaction."""
+import datetime,hashlib,json,os,shutil,uuid
+from pathlib import Path
+import blobs,objects
+from journal import guid,iso,milliseconds
+
+TABLES={"note_tasks":"id","daily_reviews":"day","record_versions":"id","categories":"name","note_templates":"id","saved_searches":"id","timer_run":"id","timer_interval":"run_id","attachments":"id"}
+def install(db):
+    db.execute("CREATE TABLE IF NOT EXISTS sync_native_ids(kind TEXT,local TEXT,uid TEXT UNIQUE,PRIMARY KEY(kind,local))")
+    db.execute("CREATE TABLE IF NOT EXISTS sync_native_queue(n INTEGER PRIMARY KEY,tab TEXT,local TEXT,removed INTEGER,link INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS sync_guard(flag INTEGER PRIMARY KEY)")
+    existing={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "timer_run" in existing:
+        db.execute("""CREATE TRIGGER IF NOT EXISTS sync_single_executor BEFORE INSERT ON timer_run WHEN new.end IS NULL AND
+            EXISTS(SELECT 1 FROM sync_obj WHERE kind='active' AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid))
+            BEGIN SELECT RAISE(ABORT,'已有设备正在计时，请先完成交接'); END""")
+    for t,k in TABLES.items():
+        if t not in existing:continue
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",("native_"+t+"INSERT",)).fetchone():continue
+        for op,alias in (("INSERT","new"),("UPDATE","new"),("DELETE","old")):
+            linked=alias+".record_id" if t=="attachments" else "NULL"
+            db.execute(f"""CREATE TRIGGER native_{t}{op} AFTER {op} ON {t} WHEN NOT EXISTS(SELECT 1 FROM sync_guard)
+                BEGIN INSERT INTO sync_native_queue(tab,local,removed,link) VALUES('{t}',{alias}.{k},{int(op=="DELETE")},{linked}); END""")
+            if t=="attachments" and op=="UPDATE":
+                db.execute("""CREATE TRIGGER native_attachment_move AFTER UPDATE OF record_id ON attachments WHEN old.record_id IS NOT new.record_id AND NOT EXISTS(SELECT 1 FROM sync_guard)
+                    BEGIN INSERT INTO sync_native_queue(tab,local,removed,link) VALUES('attachments',old.id,0,old.record_id); END""")
+        db.execute(f"INSERT INTO sync_native_queue(tab,local,removed,link) SELECT '{t}',{k},0,"+("record_id" if t=="attachments" else "NULL")+f" FROM {t}")
+
+def mapped(db,t,key):
+    row=db.execute("SELECT uid FROM sync_native_ids WHERE kind=? AND local=?",(t,str(key))).fetchone()
+    if row:return row[0]
+    archived=None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_entity_ids'").fetchone():
+        archived=db.execute("SELECT uid FROM sync_entity_ids WHERE kind=? AND local_key IN (?,?)",(t,json.dumps([key]),json.dumps([int(key)]) if str(key).isdecimal() else json.dumps([str(key)]))).fetchone()
+    if archived:uid=archived[0]
+    elif t=="note_tasks":
+        timer=db.execute("SELECT uid FROM timer_task WHERE task_id=?",(key,)).fetchone()
+        uid=str(uuid.UUID(timer[0])) if timer else guid()
+    elif t=="daily_reviews":uid=str(uuid.UUID(bytes=hashlib.md5(("review:"+str(key)).encode()).digest(),version=3))
+    elif t=="timer_run":uid=str(uuid.UUID(key))
+    else:uid=guid()
+    db.execute("INSERT INTO sync_native_ids VALUES(?,?,?)",(t,str(key),uid));return uid
+
+def note_uid(db,key):
+    r=db.execute("SELECT uid FROM sync_ids WHERE local=?",(key,)).fetchone()
+    return r[0] if r else ""
+
+def originals(root,db):
+    r=db.execute("SELECT path FROM attachment_storage WHERE id=1").fetchone()
+    path=(Path(r[0]) if r else root/"attachments").resolve()
+    if not path.is_relative_to(root.resolve()):raise ValueError("附件存储不在隔离目录中，同步已停止")
+    return path
+
+def note_files(root,db,local):
+    from attachments import stored_file
+    uid=note_uid(db,local)
+    if not uid:return
+    fs=[]
+    directory=originals(root,db)
+    for row in db.execute("SELECT * FROM attachments WHERE record_id=? AND trashed_at IS NULL ORDER BY id",(local,)):
+        p=stored_file(directory,row).resolve()
+        if not p.is_relative_to(directory) or p.stat().st_size!=row["size"]:raise ValueError("原件不完整")
+        h=blobs.ingest(root,p);fs.append(dict(id=str(uuid.UUID(row["id"])),name=row["name"],hash=h))
+    prev=db.execute("SELECT files FROM sync_files WHERE uid=?",(uid,)).fetchone()
+    if fs==(json.loads(prev[0]) if prev else []):return
+    db.execute("INSERT OR REPLACE INTO sync_files VALUES(?,?)",(uid,json.dumps(fs,ensure_ascii=False)))
+    db.execute("UPDATE records SET content=content WHERE id=?",(local,))
+
+def archive_row(db,t,key,removed,stamp):
+    uid=mapped(db,t,key);head=db.execute("SELECT * FROM sync_obj WHERE uid=? ORDER BY seq DESC LIMIT 1",(uid,)).fetchone()
+    kind={"note_tasks":"task","daily_reviews":"review","record_versions":"history","categories":"category","note_templates":"template","saved_searches":"setting","timer_run":"run"}[t]
+    d=json.loads(head["doc"]) if head else dict(id=uid,kind=kind,created=stamp,revision=0)
+    r=db.execute("SELECT * FROM "+t+" WHERE "+TABLES[t]+"=?",(key,)).fetchone()
+    if r is None:
+        if not head:return
+        d["deleted"]=stamp
+    else:
+        d["deleted"]=0
+        if t=="note_tasks":
+            timer=db.execute("SELECT * FROM timer_task WHERE task_id=?",(key,)).fetchone()
+            d.update(title=r["title"],note=note_uid(db,r["record_id"]),due=milliseconds(r["due_date"]+"T"+(r["due_time"] or "00:00")) if r["due_date"] else 0,priority=r["priority"],
+                     completed=milliseconds(r["completed_at"]),plan=(timer["start"] or 0)*1000 if timer else 0,planEnd=(timer["end"] or 0)*1000 if timer else 0,reminder=(timer["remind"] or 0)*1000 if timer else 0)
+        elif t=="daily_reviews":d.update(day=r["day"],body=r["content"])
+        elif t=="record_versions":
+            note=note_uid(db,r["record_id"]);at=milliseconds(r["captured_at"])
+            d.update(note=note,at=at,document=dict(id=note,title=r["title"],body=r["content"],category=r["category"],tags="，".join(json.loads(r["tags"])),created=at,updated=at,deleted=0))
+        elif t=="timer_run":
+            spans=[]
+            for s in db.execute("SELECT * FROM timer_interval WHERE run_id=? ORDER BY id",(key,)):
+                span=dict(id=mapped(db,"interval",s["id"]),start=s["start"]*1000,boot=-1,elapsed=0,device="windows",work=s["kind"]=="work")
+                if s["end"] is not None:span.update(end=s["end"]*1000,duration=max(0,s["end"]-s["start"])*1000)
+                spans.append(span)
+            d.update(kind="active" if r["end"] is None else "run",task=mapped(db,"note_tasks",r["task_id"]),created=r["start"]*1000,
+                     ended=(r["end"] or 0)*1000,target=(r["seconds"] or 0)*1000,policy=r["policy"],intervals=spans,expired=bool(r["fired"]))
+        else:d["value"]=dict(r)
+    if head and d==json.loads(head["doc"]):return
+    d["revision"]=d.get("revision",0)+1;d["updated"]=stamp
+    objects.commit(db,"windows",dict(op=guid(),base=head["seq"] if head else 0,doc=d),native=False)
+
+def drain(root,db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_native_queue'").fetchone():return
+    batch=list(db.execute("SELECT * FROM sync_native_queue ORDER BY n"))
+    now=int(datetime.datetime.now().timestamp()*1000)
+    for row in batch:
+        t=row["tab"];key=row["local"]
+        if t=="attachments":
+            if row["link"] is not None:note_files(root,db,row["link"])
+        else:archive_row(db,"timer_run" if t=="timer_interval" else t,key,row["removed"],now)
+        db.execute("DELETE FROM sync_native_queue WHERE n=?",(row["n"],))
+
+def project_files(root,db,uid,files):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='attachments'").fetchone():return
+    local=db.execute("SELECT local FROM sync_ids WHERE uid=?",(uid,)).fetchone()[0]
+    directory=originals(root,db);directory.mkdir(exist_ok=True,parents=True)
+    db.execute("INSERT OR IGNORE INTO sync_guard VALUES(1)")
+    try:
+        wanted=set()
+        for f in files:
+            aid=uuid.UUID(f["id"]).hex;wanted.add(aid)
+            dest=directory/aid;src=blobs.verified(root,f["hash"])
+            row=db.execute("SELECT * FROM attachments WHERE id IN (?,?)",(aid,f["id"])).fetchone()
+            if row:
+                from attachments import stored_file
+                dest=stored_file(directory,row).resolve();aid=row["id"];wanted.add(aid)
+                if not dest.is_relative_to(directory):raise ValueError("原件位置无效")
+                if row["record_id"] not in (None,local):raise ValueError("附件已关联其他笔记")
+            if not dest.exists():
+                tmp=directory/("incoming-"+guid())
+                try:
+                    shutil.copyfile(src,tmp);os.replace(tmp,dest)
+                finally:tmp.unlink(missing_ok=True)
+            else:
+                with dest.open("rb") as stream:
+                    if hashlib.file_digest(stream,"sha256").hexdigest()!=f["hash"]:raise ValueError("附件身份与现有原件冲突")
+            if row:db.execute("UPDATE attachments SET record_id=?,trashed_at=NULL WHERE id=?",(local,aid))
+            else:db.execute("INSERT INTO attachments(id,record_id,name,size) VALUES(?,?,?,?)",(aid,local,f["name"],src.stat().st_size))
+        for r in list(db.execute("SELECT id FROM attachments WHERE record_id=? AND trashed_at IS NULL",(local,))):
+            if r[0] not in wanted:db.execute("UPDATE attachments SET record_id=NULL WHERE id=?",(r[0],))
+    finally:db.execute("DELETE FROM sync_guard")
+
+def project_object(db,d):
+    """Publish accepted review/task changes to the existing Vue queries within the receipt transaction."""
+    kind=d["kind"]
+    if kind not in ("review","task","history"):return
+    db.execute("INSERT INTO sync_guard VALUES(1)")
+    try:
+        if kind=="history":
+            if db.execute("SELECT 1 FROM sync_native_ids WHERE kind='record_versions' AND uid=?",(d["id"],)).fetchone():return
+            local=db.execute("SELECT local FROM sync_ids WHERE uid=?",(d.get("note"),)).fetchone()
+            if not local:return
+            n=d["document"];tags=n.get("tags","")
+            if isinstance(tags,str):
+                import re
+                tags=list(filter(None,re.split(r"[,，、;；\s]+",tags)))
+            vid=db.execute("INSERT INTO record_versions(record_id,captured_at,title,content,summary,category,tags) VALUES(?,?,?,?,?,?,?)",(local[0],iso(d["at"]),n.get("title",""),n["body"],n.get("summary",""),n.get("category",""),json.dumps(tags,ensure_ascii=False))).lastrowid
+            db.execute("INSERT INTO sync_native_ids VALUES('record_versions',?,?)",(str(vid),d["id"]))
+            return
+        if kind=="review":
+            day=datetime.date.fromisoformat(d["day"]).isoformat()
+            expected=str(uuid.UUID(bytes=hashlib.md5(("review:"+day).encode()).digest(),version=3))
+            if d["id"]!=expected:raise ValueError("回顾日期与标识不符")
+            if d.get("deleted"):db.execute("DELETE FROM daily_reviews WHERE day=?",(day,))
+            else:db.execute("INSERT INTO daily_reviews VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at",(day,d.get("body",""),iso(d.get("updated",0))))
+            return
+        mapped_row=db.execute("SELECT local FROM sync_native_ids WHERE kind='note_tasks' AND uid=?",(d["id"],)).fetchone()
+        note=db.execute("SELECT local FROM sync_ids WHERE uid=?",(d.get("note",""),)).fetchone()
+        if d.get("deleted") or not note:
+            # A task without a parent remains in the sync center. Native deletion cascades into timer history.
+            return
+        due=datetime.datetime.fromtimestamp(d["due"]/1000) if d.get("due") else None
+        vals=(note[0],d["title"],due.date().isoformat() if due else None,due.strftime("%H:%M") if due else None,iso(d["completed"]) if d.get("completed") else None,d.get("priority",0))
+        if mapped_row:
+            local=mapped_row[0]
+            db.execute("UPDATE note_tasks SET record_id=?,title=?,due_date=?,due_time=?,completed_at=?,priority=? WHERE id=?",(*vals,local))
+        else:
+            local=db.execute("INSERT INTO note_tasks(record_id,title,due_date,due_time,completed_at,priority) VALUES(?,?,?,?,?,?)",vals).lastrowid
+            db.execute("INSERT INTO sync_native_ids VALUES('note_tasks',?,?)",(str(local),d["id"]))
+        seconds=lambda field: int(d[field]/1000) if d.get(field) else None
+        db.execute("UPDATE timer_task SET uid=?,start=?,end=?,remind=? WHERE task_id=?",(uuid.UUID(d["id"]).hex,seconds("plan"),seconds("planEnd"),seconds("reminder"),local))
+    finally:db.execute("DELETE FROM sync_guard")

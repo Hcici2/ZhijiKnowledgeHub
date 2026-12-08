@@ -79,7 +79,17 @@ final class Desk {
         if(done){JSONObject task=find(db,r.getString("task"));task.put("completed",end);save(db,task,t);}
     }
     static boolean reconcile(SQLiteDatabase db,Clock t)throws Exception{
-        JSONObject r=active(db);if(r==null||!segment(r).getBoolean("work")||r.optLong("target")==0||r.optBoolean("expired"))return false;
+        JSONObject r=active(db);
+        if(r!=null && !t.device.isEmpty() && !t.device.equals(segment(r).optString("device"))){
+            r.put("kind","held").put("clockWarning","备份来自其他设备，执行归属待确认");save(db,r,t);return false;
+        }
+        if(r!=null && (!segment(r).optString("device").isEmpty()) && !r.has("clockWarning")){
+            JSONObject s=segment(r);long discrepancy=Math.abs((t.wall-s.getLong("start"))-(t.elapsed-s.getLong("elapsed")));
+            if(s.getInt("boot")!=t.boot||discrepancy>120000){
+                r.put("clockWarning",s.getInt("boot")!=t.boot?"系统已重启，当前区间按墙钟估算":"系统时间已调整，本次用时按单调时钟计算");save(db,r,t);
+            }
+        }
+        if(r==null||!segment(r).getBoolean("work")||r.optLong("target")==0||r.optBoolean("expired"))return false;
         long excess=worked(r,t)-r.getLong("target");if(excess<0)return false;
         r.put("expired",true);
         if("continue".equals(r.getString("policy")))save(db,r,t);
@@ -100,6 +110,14 @@ final class Desk {
         String id=in.optString("id");JSONObject d=id.isEmpty()?fresh("task",t):find(db,id);
         if(!"task".equals(d.getString("kind")))throw new IOException("任务无效");
         JSONObject r=active(db);boolean mine=r!=null && d.getString("id").equals(r.getString("task"));
+        if(op.equals("take")){
+            JSONObject h=find(db,in.getString("offer"));
+            if(!"handoff".equals(h.getString("kind")) || !"offered".equals(h.getString("state"))||
+                !id.equals(h.getString("task"))||!h.getString("targetDevice").equals(LanSync.get(db,"device","")))throw new IOException("此交接未授权本机");
+            command(db,"start",new JSONObject().put("id",id).put("target",h.getLong("remaining")).put("policy",h.getString("policy")),t);
+            JSONObject started=active(db);save(db,started.put("predecessor",h.getString("predecessor")),t);
+            save(db,h.put("state","accepted"),t);return;
+        }
         if(op.equals("task")){
             String title=in.getString("title").trim();if(title.isEmpty())throw new IOException("请填写任务名称");
             String note=in.optString("note");if(!note.isEmpty()&&Vault.previous(db,note)==null)throw new IOException("关联笔记不存在");
@@ -117,6 +135,7 @@ final class Desk {
             save(db,d,t);return;
         }
         if(op.equals("start")){
+            try(Cursor c=db.rawQuery("SELECT 1 FROM desk WHERE kind='remote' LIMIT 1",null)){if(c.moveToFirst())throw new IOException("另一台设备正在执行，请先在执行设备结束并同步");}
             if(r!=null||d.optLong("completed")!=0)throw new IOException("请先结束活动计时或取消完成");
             long target=in.optLong("target");String policy=in.optString("policy","stop");
             if(target<0||target>31536000000L||!Arrays.asList("stop","complete","continue").contains(policy))throw new IOException("计时参数无效");
@@ -124,6 +143,13 @@ final class Desk {
             open(r,true,t);save(db,r,t);return;
         }
         if(!mine||!r.getString("id").equals(in.optString("run")))throw new IOException("计时状态已变化，请刷新");
+        if(op.equals("offer")){
+            if(!"windows".equals(in.optString("targetDevice")))throw new IOException("交接设备无效");
+            long remaining=Math.max(0,r.optLong("target")-worked(r,t));
+            finish(db,r,false,t,0);
+            save(db,fresh("handoff",t).put("task",id).put("predecessor",r.getString("id")).put("remaining",remaining)
+                .put("policy",r.getString("policy")).put("targetDevice","windows").put("state","offered"),t);return;
+        }
         if(op.equals("end")){finish(db,r,false,t,0);return;}
         boolean pause=op.equals("pause");if(!pause&&!op.equals("resume"))throw new IOException("未知操作");
         JSONObject s=segment(r);
@@ -132,7 +158,7 @@ final class Desk {
     static void importRows(SQLiteDatabase db,JSONArray a)throws Exception{
         for(int i=0;i<a.length();i++){
             JSONObject d=a.getJSONObject(i);String id=d.getString("id"),kind=d.getString("kind");UUID.fromString(id);
-            if(!Arrays.asList("task","review","run","active").contains(kind)||d.getLong("revision")<1)throw new IOException("备份实体无效");
+            if(!Arrays.asList("task","review","run","active","remote","held","handoff").contains(kind)||d.getLong("revision")<1)throw new IOException("备份实体无效");
             if(kind.equals("task") && d.getString("title").trim().isEmpty())throw new IOException("备份任务名称无效");
             if(kind.equals("review")){
                 String day=d.getString("day");d.getString("body");

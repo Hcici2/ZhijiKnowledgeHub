@@ -1,0 +1,227 @@
+package com.zhiji.knowledgehub;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.security.cert.*;
+import java.util.*;
+import javax.net.ssl.*;
+
+final class LanSync {
+    static final String UUID_SQL="lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-a'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6)))";
+    static void install(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS lan_meta(k TEXT PRIMARY KEY,v TEXT NOT NULL)");
+        if(!get(db,"installed","").isEmpty())return;
+        db.execSQL("CREATE TABLE lan_heads(uid TEXT PRIMARY KEY,rev INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE lan_queue(n INTEGER PRIMARY KEY AUTOINCREMENT,op TEXT UNIQUE,uid TEXT,base INTEGER,doc TEXT)");
+        db.execSQL("CREATE INDEX lan_pending ON lan_queue(uid,n)");
+        String queue="INSERT INTO lan_queue(op,uid,base,doc) VALUES("+UUID_SQL+",NEW.id,CASE WHEN EXISTS(SELECT 1 FROM lan_queue WHERE uid=NEW.id) THEN -1 ELSE coalesce((SELECT rev FROM lan_heads WHERE uid=NEW.id),0) END, NEW.document);";
+        for(String event:new String[]{"INSERT","UPDATE"})db.execSQL("CREATE TRIGGER lan_"+event+" AFTER "+event+" ON notes WHEN NOT EXISTS(SELECT 1 FROM lan_meta WHERE k='applying') BEGIN "+queue+" END");
+        db.execSQL("INSERT INTO lan_queue(op,uid,base,doc) SELECT "+UUID_SQL+",id,0,document FROM notes");
+        set(db,"installed","1");
+    }
+    static void set(SQLiteDatabase db,String k,String v){db.execSQL("INSERT OR REPLACE INTO lan_meta VALUES(?,?)",new Object[]{k,v});}
+    static String get(SQLiteDatabase db,String k,String fallback){
+        try(Cursor c=db.rawQuery("SELECT v FROM lan_meta WHERE k=?",new String[]{k})){return c.moveToFirst()?c.getString(0):fallback;}
+    }
+    static long head(SQLiteDatabase db,String uid){
+        try(Cursor c=db.rawQuery("SELECT rev FROM lan_heads WHERE uid=?",new String[]{uid})){return c.moveToFirst()?c.getLong(0):0;}
+    }
+    static JSONObject projection(JSONObject note)throws Exception{
+        JSONObject d=new JSONObject();for(String k:new String[]{"id","title","body","category","tags","created","updated","deleted"})d.put(k,note.get(k));d.put("files",note.has("files")?note.getJSONArray("files"):new JSONArray());return d;
+    }
+    static JSONObject prepare(SQLiteDatabase db)throws Exception{
+        JSONObject req=new JSONObject().put("protocol",1).put("checkpoint",Long.parseLong(get(db,"checkpoint","0")));
+        try(Cursor c=db.rawQuery("SELECT n,op,uid,base,doc FROM lan_queue ORDER BY n LIMIT 1",null)){
+            if(c.moveToFirst()){
+                long base=c.getLong(3);
+                if(base<0){base=head(db,c.getString(2));db.execSQL("UPDATE lan_queue SET base=? WHERE n=?",new Object[]{base,c.getLong(0)});}
+                req.put("push",new JSONObject().put("op",c.getString(1)).put("base",base).put("doc",projection(new JSONObject(c.getString(4)))));
+            }
+        }
+        return req;
+    }
+    static void receive(SQLiteDatabase db,JSONObject req,JSONObject reply)throws Exception{
+        if(reply.getInt("protocol")!=1)throw new IOException("同步协议不兼容");
+        JSONObject sent=req.optJSONObject("push"),ack=reply.optJSONObject("receipt");
+        if(sent!=null){
+            if(ack==null||!sent.getString("op").equals(ack.getString("op")))throw new IOException("缺少操作确认");
+            db.delete("lan_queue","op=?",new String[]{sent.getString("op")});
+            String uid=sent.getJSONObject("doc").getString("id");
+            // A second offline edit descends from an acknowledged push, never from an unrelated incoming revision.
+            db.execSQL("UPDATE lan_queue SET base=? WHERE n=(SELECT min(n) FROM lan_queue WHERE uid=? AND base=-1)",new Object[]{ack.getBoolean("conflict")?sent.getLong("base"):ack.getLong("seq"),uid});
+            if(ack.getBoolean("conflict"))set(db,"notice","存在并发修改，两份内容已保留，请在电脑同步中心比较。");
+        }
+        set(db,"applying","1");
+        JSONArray changes=reply.getJSONArray("changes");long checkpoint=req.getLong("checkpoint");
+        for(int i=0;i<changes.length();i++){
+            JSONObject change=changes.getJSONObject(i),d=change.getJSONObject("doc");String uid=d.getString("id");long seq=change.getLong("seq");
+            Vault.checkDocument(d);
+            if(seq<=checkpoint)throw new IOException("同步序号无效");checkpoint=seq;
+            boolean pending;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM lan_queue WHERE uid=? LIMIT 1",new String[]{uid})){pending=c.moveToFirst();}
+            if(!pending){
+                String raw=Vault.previous(db,uid);JSONObject note=raw==null?new JSONObject():new JSONObject(raw);
+                if(raw!=null&&!projection(note).toString().equals(d.toString()))Vault.remember(db,uid,raw);
+                for(Iterator<String> k=d.keys();k.hasNext();){String key=k.next();note.put(key,d.get(key));}
+                db.execSQL("INSERT OR REPLACE INTO notes VALUES(?,?)",new Object[]{uid,note.toString()});
+            }
+            db.execSQL("INSERT OR REPLACE INTO lan_heads VALUES(?,?)",new Object[]{uid,seq});
+        }
+        set(db,"checkpoint",Long.toString(checkpoint));db.delete("lan_meta","k='applying'",null);
+    }
+    static JSONObject request(String host,int port,String pin,String route,String token,JSONObject payload)throws Exception{
+        if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()||port<1||port>65535||!pin.matches("[0-9a-f]{64}"))throw new IOException("局域网地址或指纹无效");
+        SSLContext ssl=SSLContext.getInstance("TLS");
+        X509TrustManager manager=new X509TrustManager(){
+            public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+            public void checkClientTrusted(X509Certificate[] chain,String auth)throws CertificateException{throw new CertificateException();}
+            public void checkServerTrusted(X509Certificate[] chain,String auth)throws CertificateException{
+                try{if(chain.length!=1)throw new CertificateException();chain[0].checkValidity();
+                    if(!pin.equals(Vault.hex(MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded()))))throw new CertificateException("配对证书不匹配");
+                }catch(GeneralSecurityException e){throw new CertificateException(e);}
+            }
+        };
+        ssl.init(null,new TrustManager[]{manager},null);
+        HttpsURLConnection c=(HttpsURLConnection)new URL("https",host,port,route).openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(ssl.getSocketFactory());c.setInstanceFollowRedirects(false);c.setConnectTimeout(7000);c.setReadTimeout(15000);
+        c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
+        if(!token.isEmpty())c.setRequestProperty("Authorization","Bearer "+token);
+        try{byte[] bytes=payload.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream out=c.getOutputStream()){out.write(bytes);}
+            if(c.getResponseCode()!=200)throw new IOException("同步服务返回 "+c.getResponseCode());
+            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){if(out.size()+n>4*1024*1024)throw new IOException("同步响应超限");out.write(buf,0,n);}
+                return new JSONObject(out.toString("UTF-8"));
+            }
+        }finally{c.disconnect();}
+    }
+    static JSONObject rpc(SharedPreferences pref,String path,JSONObject body)throws Exception{
+        return request(pref.getString("host",""),pref.getInt("port",0),pref.getString("pin",""),path,pref.getString("token",""),body);
+    }
+    static void upload(SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
+        JSONArray files=doc.optJSONArray("files");if(files==null)return;
+        for(int i=0;i<files.length();i++){
+            String h=files.getJSONObject(i).getString("hash");
+            long size;
+            try(Cursor c=db.rawQuery("SELECT sum(length(body)) FROM media WHERE hash=?",new String[]{h})){
+                c.moveToFirst();if(c.isNull(0))throw new IOException("本地缺少附件原件");size=c.getLong(0);
+            }
+            JSONObject meta=new JSONObject().put("hash",h).put("size",size);
+            JSONObject ack=rpc(pref,"/blob/put",meta);
+            if(ack.getBoolean("complete"))continue;
+            set(db,"transfer","上传附件 · "+files.getJSONObject(i).optString("name"));
+            long offset=ack.getLong("offset"),read=0;
+            try(Cursor c=db.rawQuery("SELECT body FROM media WHERE hash=? ORDER BY part",new String[]{h})){
+                while(c.moveToNext()){
+                    byte[] block=c.getBlob(0);long end=read+block.length;
+                    if(end>offset || size==0){
+                        int from=(int)Math.max(0,offset-read);
+                        meta.put("data",android.util.Base64.encodeToString(block,from,block.length-from,android.util.Base64.NO_WRAP)).put("offset",offset);
+                        ack=rpc(pref,"/blob/put",meta);
+                        offset=ack.getLong("offset");if(offset!=end)throw new IOException("附件传输位置变化，请重试");
+                    }
+                    read=end;set(db,"transfer","上传 "+offset+" / "+size+" 字节");
+                }
+            }
+            if(!ack.getBoolean("complete"))throw new IOException("附件上传未完成");
+        }
+    }
+    static void download(Context ctx,SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
+        JSONArray files=doc.optJSONArray("files");if(files==null)return;
+        File dir=new File(ctx.getCacheDir(),"lan-parts");if(!dir.exists()&&!dir.mkdir())throw new IOException("无法暂存附件");
+        for(int i=0;i<files.length();i++){
+            String h=files.getJSONObject(i).getString("hash");if(!h.matches("[0-9a-f]{64}"))throw new IOException("附件摘要无效");
+            try(Cursor c=db.rawQuery("SELECT 1 FROM media WHERE hash=? LIMIT 1",new String[]{h})){if(c.moveToFirst())continue;}
+            File part=new File(dir,h);long pos=part.length(),size;
+            do{
+                JSONObject block=rpc(pref,"/blob/get",new JSONObject().put("hash",h).put("offset",pos));
+                size=block.getLong("size");
+                byte[] bytes=android.util.Base64.decode(block.getString("data"),android.util.Base64.DEFAULT);
+                if(size<0||size>268435456L||pos+bytes.length>size||bytes.length>65536||(pos<size&&bytes.length==0))throw new IOException("附件分块无效");
+                if(dir.getUsableSpace()<size-pos+size+8388608L)throw new IOException("空间不足，已保留下载进度");
+                try(FileOutputStream out=new FileOutputStream(part,true)){out.write(bytes);}
+                pos+=bytes.length;set(db,"transfer","下载 "+pos+" / "+size+" 字节");
+            }while(pos<size);
+            db.beginTransaction();try(InputStream in=new FileInputStream(part)){
+                if(!h.equals(Vault.ingest(db,in))){part.delete();throw new IOException("附件摘要错误，请重试");}
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            part.delete();
+        }
+    }
+    static JSONArray discover()throws Exception{
+        JSONArray hosts=new JSONArray();Set<String> found=new HashSet<>();
+        try(DatagramSocket sock=new DatagramSocket()){
+            byte[] query="ZH-DISCOVER-1".getBytes("US-ASCII");
+            sock.send(new DatagramPacket(query,query.length,InetAddress.getByName("239.255.83.17"),38464));
+            long end=android.os.SystemClock.elapsedRealtime()+1600;
+            while(android.os.SystemClock.elapsedRealtime()<end){
+                sock.setSoTimeout((int)Math.max(1,end-android.os.SystemClock.elapsedRealtime()));byte[] raw=new byte[64];
+                DatagramPacket res=new DatagramPacket(raw,raw.length);
+                try{sock.receive(res);}catch(SocketTimeoutException done){break;}
+                String value=new String(raw,0,res.getLength(),"US-ASCII");
+                if(res.getAddress().isSiteLocalAddress()&&value.matches("ZH1 [0-9]{1,5}"))found.add(res.getAddress().getHostAddress()+":"+value.substring(4));
+            }
+        }
+        for(String h:found)hosts.put(h);return hosts;
+    }
+    static synchronized JSONObject action(Context ctx,SQLiteDatabase db,JSONObject args)throws Exception{
+        db.beginTransaction();try{install(db);LanObjects.install(db);db.setTransactionSuccessful();}finally{db.endTransaction();}
+        String op=args.optString("op","status");SharedPreferences pref=ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE);
+        db.execSQL("CREATE TABLE IF NOT EXISTS lan_history(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,ok INTEGER NOT NULL)");
+        if(op.equals("discover"))return new JSONObject().put("hosts",discover());
+        if(op.equals("pair")){
+            String[] v=args.getString("invite").trim().split("\\|",-1);
+            if(v.length!=5||!v[0].equals("ZH1"))throw new IOException("请粘贴电脑显示的完整配对串");
+            int port=Integer.parseInt(v[2]);
+            SharedPreferences identity=ctx.getSharedPreferences("lan-identity",Context.MODE_PRIVATE);
+            String proof=identity.getString("key","");
+            if(proof.isEmpty()){byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);proof=Vault.hex(secret);
+                if(!identity.edit().putString("key",proof).commit())throw new IOException("设备身份保存失败");}
+            JSONObject result=request(v[1],port,v[3],"/pair","",new JSONObject().put("code",v[4]).put("identity",proof));
+            String library=result.getString("library"),known=get(db,"library","");
+            if(!known.isEmpty()&&!known.equals(library))throw new IOException("此测试资料库已绑定其他电脑资料库");
+            set(db,"library",library);set(db,"device",result.getString("device"));
+            if(!pref.edit().putString("host",v[1]).putInt("port",port).putString("pin",v[3]).putString("device",result.getString("device")).putString("token",result.getString("token")).commit())throw new IOException("无法保存配对");
+        }else if(op.equals("conflicts"))return rpc(pref,"/conflicts",args);
+        else if(op.equals("forget")){
+            if(!rpc(pref,"/unpair",new JSONObject()).getBoolean("ok"))throw new IOException("撤销未完成");
+            if(!pref.edit().clear().commit())throw new IOException("本机凭据清理失败");
+        }
+        else if(op.equals("auto"))pref.edit().putBoolean("auto",args.optBoolean("value")).commit();
+        else if(op.equals("exchange")){
+            if(!pref.contains("token"))throw new IOException("请先配对");
+            boolean success=false;
+            try {
+            boolean caughtUp=false;
+            for(int page=0;page<200;page++){
+                JSONObject req;db.beginTransaction();try{req=prepare(db);db.setTransactionSuccessful();}finally{db.endTransaction();}
+                if(req.has("push"))upload(db,pref,req.getJSONObject("push").getJSONObject("doc"));
+                JSONObject reply=request(pref.getString("host",""),pref.getInt("port",0),pref.getString("pin",""),"/exchange",pref.getString("token",""),req);
+                JSONArray changes=reply.getJSONArray("changes");for(int i=0;i<changes.length();i++)download(ctx,db,pref,changes.getJSONObject(i).getJSONObject("doc"));
+                db.beginTransaction();try{receive(db,req,reply);db.setTransactionSuccessful();}finally{db.endTransaction();}
+                if(!req.has("push")&&!reply.getBoolean("more")){caughtUp=true;break;}
+            }
+            if(!caughtUp)throw new IOException("笔记批次已保存，请继续同步");
+            LanObjects.sync(ctx,db,pref);set(db,"transfer","");set(db,"last",Long.toString(System.currentTimeMillis()));
+            success=true;
+            }finally{
+                db.execSQL("INSERT INTO lan_history(at,ok) VALUES(?,?)",new Object[]{System.currentTimeMillis(),success?1:0});
+                db.execSQL("DELETE FROM lan_history WHERE id NOT IN (SELECT id FROM lan_history ORDER BY id DESC LIMIT 30)");
+            }
+        }
+        JSONArray history=new JSONArray();
+        try(Cursor h=db.rawQuery("SELECT at,ok FROM lan_history ORDER BY id DESC LIMIT 8",null)){
+            while(h.moveToNext())history.put(new JSONObject().put("at",h.getLong(0)).put("ok",h.getInt(1)==1));
+        }
+        try(Cursor c=db.rawQuery("SELECT (SELECT count(*) FROM lan_queue)+(SELECT count(*) FROM obj_queue)",null)){c.moveToFirst();
+            return new JSONObject().put("history",history).put("peer",pref.getString("host","")).put("auto",pref.getBoolean("auto",false)).put("pending",c.getLong(0)).put("last",get(db,"last","0")).put("transfer",get(db,"transfer","")).put("notice",get(db,"notice",""));
+        }
+    }
+}

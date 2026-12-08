@@ -27,6 +27,11 @@ public class KnowledgeStore extends Plugin {
         if(!stage.isDirectory())stage.mkdir();
         File[] leftovers=stage.listFiles();if(leftovers!=null)for(File f:leftovers)if(f.isFile())f.delete();
     }
+    private final java.util.concurrent.ExecutorService syncWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    @PluginMethod public void lan(PluginCall call){
+        syncWorker.execute(()->{try{call.resolve(new JSObject(LanSync.action(getContext(),helper.getWritableDatabase(),call.getData()).toString()));}
+            catch(Exception e){call.reject("局域网同步未完成："+e.getMessage(),e);}});
+    }
     @PluginMethod public void desk(PluginCall call){
         try{call.resolve(new JSObject(DeskAlarm.process(getContext(),helper.getWritableDatabase(),call.getString("op","read"),call.getData()).toString()));}
         catch(Exception e){call.reject("任务操作未完成："+e.getMessage(),e);}

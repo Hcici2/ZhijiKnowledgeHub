@@ -7,6 +7,7 @@ const panel=ref()
 async function showPicker(){
   choosing.value=true;filter.value=''
   await nextTick()
+  if(!panel.value||props.disabled)return
   panel.value.showModal()
   field.value.focus()
 }
@@ -16,9 +17,9 @@ function close(){
   if(adding.value){adding.value=false;value.value='';nextTick(()=>addButton.value?.focus());return true}
   return false
 }
-function pick(c){props.draft.category=c;close()}
+function pick(c){if(props.disabled)return;props.draft.category=c;close()}
 function add(){
-  if(!value.value.trim())return
+  if(props.disabled||!value.value.trim())return
   props.draft.tags=[...new Set([...tagList(props.draft.tags),...tagList(value.value)])].join('，')
   close()
 }

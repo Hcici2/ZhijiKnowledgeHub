@@ -10,6 +10,7 @@ import java.util.*;
 import java.util.zip.*;
 
 final class Vault {
+    static final long ARCHIVE_LIMIT=4L*1024*1024*1024, STAGE_LIMIT=ARCHIVE_LIMIT+128L*1024*1024;
     static void upgrade(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE history(id TEXT PRIMARY KEY NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,document TEXT NOT NULL)");
         db.execSQL("CREATE INDEX note_history ON history(note,at)");
@@ -37,7 +38,7 @@ final class Vault {
         while((len=in.read(buf))!=-1){
             if(len==0)continue;
             used+=len;budget[0]+=len;
-            if(used>256L*1024*1024||budget[0]>1024L*1024*1024)throw new IOException("附件超过单件 256 MiB 或合计 1 GiB 限制");
+            if(used>256L*1024*1024||budget[0]>ARCHIVE_LIMIT)throw new IOException("附件超过单件 256 MiB 或合计 4 GiB 限制");
             if(part%16==0 && !(db.getPath()==null||db.getPath().equals(":memory:")) && new File(db.getPath()).getUsableSpace()<8L*1024*1024)throw new IOException("存储空间不足，操作已取消");
             digest.update(buf,0,len);
             db.execSQL("INSERT INTO media VALUES(?,?,?)",new Object[]{temp,part++,Arrays.copyOf(buf,len)});
@@ -108,7 +109,7 @@ final class Vault {
         byte[] json=manifest.toString().getBytes(StandardCharsets.UTF_8);
         if(json.length>64*1024*1024)throw new IOException("笔记清单超过 64 MiB，本次未完成备份");
         try(Cursor c=db.rawQuery("SELECT SUM(total),MAX(total),COUNT(*) FROM (SELECT SUM(length(body)) total FROM media GROUP BY hash)",null)){
-            if(c.moveToFirst()&&(c.getLong(0)+json.length>1073741824L||c.getLong(1)>268435456L||c.getLong(2)>16382))throw new IOException("资料超过当前完整备份限制");
+            if(c.moveToFirst()&&(c.getLong(0)+json.length>ARCHIVE_LIMIT||c.getLong(1)>268435456L||c.getLong(2)>16382))throw new IOException("资料超过当前完整备份限制");
         }
         String digest=hex(MessageDigest.getInstance("SHA-256").digest(json));int originals=0;
         try(ZipOutputStream zip=new ZipOutputStream(output)){
@@ -124,7 +125,7 @@ final class Vault {
         try(OutputStream out=new FileOutputStream(file)){
             byte[] buf=new byte[65536];long count=0;int len;
             while((len=in.read(buf))!=-1){
-                count+=len;if(count>1100L*1024*1024||file.getUsableSpace()<8L*1024*1024)throw new IOException("备份文件过大或暂存空间不足");
+                count+=len;if(count>STAGE_LIMIT||file.getUsableSpace()<8L*1024*1024)throw new IOException("备份文件过大或暂存空间不足");
                 out.write(buf,0,len);
             }
         }
@@ -137,7 +138,7 @@ final class Vault {
                 ZipEntry z=e.nextElement();String name=z.getName();long size=z.getSize();
                 long limit=name.equals("library.json")?64L*1024*1024:name.equals("complete.txt")?96:name.matches("media/[0-9a-f]{64}")?256L*1024*1024:-1;
                 if(!paths.add(name)||paths.size()>16384||size<0||size>limit)throw new IOException("备份目录、条目或大小无效");
-                total+=size;if(total>1073741824L)throw new IOException("备份展开后超过 1 GiB");
+                total+=size;if(total>ARCHIVE_LIMIT)throw new IOException("备份展开后超过 4 GiB");
             }
             if(!paths.contains("library.json")||!paths.contains("complete.txt"))throw new IOException("备份不完整");
             if(!db.getPath().equals(":memory:") && new File(db.getPath()).getUsableSpace()<2*total+8L*1024*1024)throw new IOException("缺少用于事务恢复的临时空间");
@@ -170,7 +171,7 @@ final class Vault {
                 zip.closeEntry();
             }
         }
-        if(budget[0]>1024L*1024*1024)throw new IOException("备份累计大小超限");
+        if(budget[0]>ARCHIVE_LIMIT)throw new IOException("备份累计大小超限");
         if(!complete||manifest==null||!"zhiji-vault".equals(manifest.getString("format"))||(manifest.getInt("schema")<2||manifest.getInt("schema")>3))throw new IOException("不支持的备份");
         JSONArray notes=manifest.getJSONArray("notes");
         Set<String> ids=new HashSet<>();
