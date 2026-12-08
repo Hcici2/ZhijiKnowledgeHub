@@ -74,6 +74,7 @@ class Service:
                             elif self.path=="/blob/get":result=blobs.read(owner.root,data["hash"],data["offset"])
                             elif self.path=="/objects":result=objects.exchange(db,device[0],data)
                             elif self.path=="/conflicts":
+                                if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
                                 native_rows.drain(owner.root,db)
                                 result=conflicts.handle(db,device[0],data)
                             elif self.path=="/unpair":
@@ -96,8 +97,11 @@ class Service:
         with self.lock:self.invite=(digest(code),time.monotonic()+180)
         return f"ZH1|{self.address}|{self.port}|{self.pin}|{code}"
     def pair(self,data):
+        if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
+        code=data.get("code")
+        if not isinstance(code,str) or not code:raise PermissionError()
         with self.lock:
-            if not self.invite or self.invite[1]<time.monotonic() or not secrets.compare_digest(self.invite[0],digest(data["code"])):raise PermissionError()
+            if not self.invite or self.invite[1]<time.monotonic() or not secrets.compare_digest(self.invite[0],digest(code)):raise PermissionError()
             proof=data.get("identity")
             if proof is not None and not re.fullmatch("[a-f0-9]{64}",proof):raise ValueError("设备凭据无效")
             device=str(uuid.uuid5(uuid.NAMESPACE_OID,"zhiji:"+digest(proof))) if proof else guid()

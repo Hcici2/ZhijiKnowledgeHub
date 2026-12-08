@@ -14,14 +14,15 @@
 ## 二、本轮已完成工作
 
 1. **保护 Codex 基线**：原样提交 35 个暂存文件为 `4157b41`，完成全套基线测试后已推送至 `origin/feature/zh-sync-001`。
-2. **复核并运行完整基线验证**：
-   - `frontend`：`vue-tsc -b && vite build` 通过，`node --test tests/*.test.mjs` **18/18 通过**。
-   - `mobile`：`vite build` 通过，`npm test` **4/4 通过**。
-   - `preview-backend`：`test_attachments`、`test_batch_organize`、`test_timer` **全部通过**。
-   - `sync_lab`：`test_sync_lab`、`test_safety`、`test_native_rows`、`test_release_migration` **6/6 通过**。
-   - Android 单元测试（`:app:testDebugUnitTest`，离线 Robolectric）：`DeskTest` (9/9)、`VaultTest` (1/1)、`LockGateTest` (1/1)、`LanTest` (2/2) **全部通过**。
-   - 跨端真实 TLS 主机联调：`sync_lab/host_exchange_test.py` 在局域网地址上通过（双向笔记、附件哈希、任务、每日回顾验证成功）。
-3. **建立统一 AI 交接体系**：完善 `AGENTS.md`，新增 `docs/DEVELOPMENT_STATUS.md`、`docs/HANDOFF.md`、`docs/DECISIONS.md`，并精确更新 `.gitignore` 只放行必要源码、测试与公开文档。
+2. **建立统一 AI 交接体系**：完善 `AGENTS.md`，新增 `docs/DEVELOPMENT_STATUS.md`、`docs/HANDOFF.md`、`docs/DECISIONS.md`，精确更新 `.gitignore`（提交 `d46266a`）。
+3. **完成 P0 安全与同步可靠性加固并全部通过验证**：
+   - `LanSync.java` / `SyncCenter.vue` / `syncState.js`：明确区分「撤销两端配对 (`forget`)」与「电脑离线或已撤销授权时仅解除本机配对 (`forgetLocal`)」；增强 HTTP 403/400 提示、私有 IPv4 校验与 `/pair` 协议版本校验。
+   - `sync_lab/service.py`：为 `/pair` 与 `/conflicts` 补齐协议版本 `1` 强制校验及空配对码拒绝。
+   - 自动化测试通过证据：
+     - `mobile`：`vite build` 通过，`npm test` **7/7 通过**（含新增 `tests/sync.test.mjs`）。
+     - `sync_lab`：`test_sync_lab`、`test_safety`、`test_native_rows`、`test_release_migration` **8/8 通过**（含协议不兼容拒绝、TLS/配对码/令牌/操作重放负面测试、断线重启后附件续传、软删除保留历史与计时）。
+     - Android `LanTest` + `host_exchange_test.py`：**4/4 通过**（含离线本地解绑保留资料、不兼容协议与公网地址拒绝、跨端真实 TLS 证书指纹不匹配拒绝、错误配对码 403、双向附件与远端解绑验证）。
+     - Android `DeskTest` (9/9，含 Tink v2 26 MiB 流式加密与 v1 兼容)、`VaultTest` (1/1)、`LockGateTest` (1/1) 均已通过。
 
 ## 三、可复用开发环境与构建/测试方法
 
@@ -65,13 +66,9 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 
 ## 五、剩余任务与下一步最小操作
 
-- **立即执行（P0）**：
-  1. 修复 Android 端解绑逻辑：区分「远端撤销 + 本地清理」与「电脑离线/已撤销时的本机安全强制解绑」，并在 `SyncCenter.vue` 给出清晰中文交互与确认。
-  2. 补充 P0 自动化与负面测试：协议版本不兼容拒绝写入、断线重连/重试恢复、重复操作篡改拒绝、TLS 指纹不匹配、失效/重放配对码、失效令牌、删除不破坏历史/计时记录、附件中断恢复与 Tink v2/v1 加密备份验证。
-  3. 补充 `SyncCenter.vue` 移动端交互验证测试。
-- **紧随其后（P1）**：
+- **立即执行（P1）**：
   1. 支持 Windows 正常显示手机创建的无关联笔记任务。
-  2. 支持手机删除任务后 Windows 待办页软隐藏且保留计时历史。
-  3. 完善计时执行权冲突与人工区间裁决、共享对象业务衔接。
+  2. 支持手机删除任务后 Windows 待办页软隐藏且保留计时历史（不触发级联销毁 `timer_run` / `timer_interval`）。
+  3. 完善计时执行权冲突的人工区间裁决与共享对象（分类/标签/模板）业务页面衔接。
 - **测试版交付**：
-  - 每次变更 APK 内容后递增 `mobile/android/app/build.gradle` 的 `versionCode`，重新构建 Windows 独立同步候选程序与 Android 调试 APK，记录 SHA-256 哈希、提交号与完整双端联调手册。
+  - 递增 `mobile/android/app/build.gradle` 的 `versionCode`（至 `7` / `0.1.6-test`），重新构建 Windows 独立同步候选程序与 Android 调试 APK，记录 SHA-256 哈希、提交号与完整双端联调手册。

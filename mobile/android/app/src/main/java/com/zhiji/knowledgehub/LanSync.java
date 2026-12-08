@@ -76,7 +76,9 @@ final class LanSync {
         set(db,"checkpoint",Long.toString(checkpoint));db.delete("lan_meta","k='applying'",null);
     }
     static JSONObject request(String host,int port,String pin,String route,String token,JSONObject payload)throws Exception{
-        if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()||port<1||port>65535||!pin.matches("[0-9a-f]{64}"))throw new IOException("局域网地址或指纹无效");
+        if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||port<1||port>65535||!pin.matches("[0-9a-f]{64}"))throw new IOException("局域网地址或指纹无效");
+        InetAddress addr=InetAddress.getByName(host);
+        if(!(addr instanceof Inet4Address)||!addr.isSiteLocalAddress())throw new IOException("仅允许连接私有局域网 IPv4 地址");
         SSLContext ssl=SSLContext.getInstance("TLS");
         X509TrustManager manager=new X509TrustManager(){
             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
@@ -94,7 +96,10 @@ final class LanSync {
         if(!token.isEmpty())c.setRequestProperty("Authorization","Bearer "+token);
         try{byte[] bytes=payload.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
-            if(c.getResponseCode()!=200)throw new IOException("同步服务返回 "+c.getResponseCode());
+            int code=c.getResponseCode();
+            if(code==403)throw new IOException("同步授权无效或已在电脑端撤销（HTTP 403）");
+            if(code==400)throw new IOException("同步请求被拒绝（HTTP 400），请检查协议版本或数据状态");
+            if(code!=200)throw new IOException("同步服务返回 "+code);
             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){if(out.size()+n>4*1024*1024)throw new IOException("同步响应超限");out.write(buf,0,n);}
                 return new JSONObject(out.toString("UTF-8"));
@@ -178,21 +183,32 @@ final class LanSync {
         if(op.equals("discover"))return new JSONObject().put("hosts",discover());
         if(op.equals("pair")){
             String[] v=args.getString("invite").trim().split("\\|",-1);
-            if(v.length!=5||!v[0].equals("ZH1"))throw new IOException("请粘贴电脑显示的完整配对串");
+            if(v.length!=5||!v[0].equals("ZH1")||v[4].isEmpty())throw new IOException("请粘贴电脑显示的完整配对串");
             int port=Integer.parseInt(v[2]);
             SharedPreferences identity=ctx.getSharedPreferences("lan-identity",Context.MODE_PRIVATE);
             String proof=identity.getString("key","");
             if(proof.isEmpty()){byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);proof=Vault.hex(secret);
                 if(!identity.edit().putString("key",proof).commit())throw new IOException("设备身份保存失败");}
-            JSONObject result=request(v[1],port,v[3],"/pair","",new JSONObject().put("code",v[4]).put("identity",proof));
+            JSONObject result=request(v[1],port,v[3],"/pair","",new JSONObject().put("protocol",1).put("code",v[4]).put("identity",proof));
+            if(result.optInt("protocol")!=1)throw new IOException("同步协议版本不兼容，已拒绝配对");
             String library=result.getString("library"),known=get(db,"library","");
             if(!known.isEmpty()&&!known.equals(library))throw new IOException("此测试资料库已绑定其他电脑资料库");
-            set(db,"library",library);set(db,"device",result.getString("device"));
+            set(db,"library",library);set(db,"device",result.getString("device"));set(db,"notice","");
             if(!pref.edit().putString("host",v[1]).putInt("port",port).putString("pin",v[3]).putString("device",result.getString("device")).putString("token",result.getString("token")).commit())throw new IOException("无法保存配对");
-        }else if(op.equals("conflicts"))return rpc(pref,"/conflicts",args);
+        }else if(op.equals("conflicts"))return rpc(pref,"/conflicts",new JSONObject(args.toString()).put("protocol",1));
         else if(op.equals("forget")){
-            if(!rpc(pref,"/unpair",new JSONObject()).getBoolean("ok"))throw new IOException("撤销未完成");
+            if(!pref.contains("token"))throw new IOException("当前未配对");
+            JSONObject revoked;
+            try{revoked=rpc(pref,"/unpair",new JSONObject().put("protocol",1));}
+            catch(Exception e){throw new IOException("未能撤销电脑端授权（电脑可能离线或已撤销）："+e.getMessage(),e);}
+            if(!revoked.optBoolean("ok"))throw new IOException("电脑端撤销未完成，本机凭据尚未清除");
             if(!pref.edit().clear().commit())throw new IOException("本机凭据清理失败");
+            set(db,"transfer","");set(db,"notice","已撤销电脑端授权并清除本机配对凭据。");
+            return status(db,pref).put("unpairMode","remote_and_local").put("remoteRevoked",true).put("localCleared",true);
+        }else if(op.equals("forgetLocal")){
+            if(!pref.edit().clear().commit())throw new IOException("本机凭据清理失败");
+            set(db,"transfer","");set(db,"notice","已仅清除本机配对凭据，本地资料已保留。若电脑端仍列有此设备，请在电脑同步中心手动撤销授权。");
+            return status(db,pref).put("unpairMode","local_only").put("remoteRevoked",false).put("localCleared",true);
         }
         else if(op.equals("auto"))pref.edit().putBoolean("auto",args.optBoolean("value")).commit();
         else if(op.equals("exchange")){
@@ -216,6 +232,9 @@ final class LanSync {
                 db.execSQL("DELETE FROM lan_history WHERE id NOT IN (SELECT id FROM lan_history ORDER BY id DESC LIMIT 30)");
             }
         }
+        return status(db,pref);
+    }
+    static JSONObject status(SQLiteDatabase db,SharedPreferences pref)throws Exception{
         JSONArray history=new JSONArray();
         try(Cursor h=db.rawQuery("SELECT at,ok FROM lan_history ORDER BY id DESC LIMIT 8",null)){
             while(h.moveToNext())history.put(new JSONObject().put("at",h.getLong(0)).put("ok",h.getInt(1)==1));
