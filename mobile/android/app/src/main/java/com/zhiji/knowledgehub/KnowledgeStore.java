@@ -53,6 +53,7 @@ public class KnowledgeStore extends Plugin {
         }
         JSObject result=new JSObject();
         result.put("notes",notes);
+        result.put("shared",new JSArray(LanObjects.shared(db).toString()));
         try(Cursor c=db.rawQuery("SELECT value FROM meta WHERE name='recoveredDraft'",null)){if(c.moveToFirst())result.put("draft",c.getString(0));}
         try(Cursor c=db.rawQuery("SELECT value FROM meta WHERE name='migration'",null)){
             result.put("migrated",c.moveToFirst());

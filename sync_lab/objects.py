@@ -8,7 +8,7 @@ def install(db):
     db.execute("CREATE TABLE IF NOT EXISTS sync_obj_pending(op TEXT PRIMARY KEY,uid TEXT,body TEXT,closed INTEGER DEFAULT 0)")
     db.execute("CREATE TABLE IF NOT EXISTS sync_obj_receipts(op TEXT PRIMARY KEY,device TEXT,digest TEXT,answer TEXT)")
 
-def commit(db,device,p,*,native=True):
+def commit(db,device,p,*,native=True,adjudicated=False):
     uid=str(uuid.UUID(p["doc"]["id"]));op=str(uuid.UUID(p["op"]));d=p["doc"];kind=d["kind"]
     if kind not in KINDS:raise ValueError("实体类型无效")
     fingerprint=hashlib.sha256(json.dumps(p,sort_keys=True).encode()).hexdigest()
@@ -19,18 +19,18 @@ def commit(db,device,p,*,native=True):
     head=db.execute("SELECT * FROM sync_obj WHERE uid=? ORDER BY seq DESC LIMIT 1",(uid,)).fetchone()
     rev=head["seq"] if head else 0
     owner=head["owner"] if head else device
-    conflict=rev!=p["base"] or (head and head["kind"] in ("active","run") and owner!=device)
+    conflict=rev!=p["base"] or (head and head["kind"] in ("active","run") and owner!=device and not adjudicated)
     if head and not (kind==head["kind"] or (head["kind"]=="active" and kind=="run")):
         conflict=True
     if head and head["kind"]=="handoff":
         previous=json.loads(head["doc"])
         conflict=conflict or previous["state"]!="offered" or previous["targetDevice"]!=device or d.get("state")!="accepted"
-    if not head and kind in ("active","run") and db.execute("SELECT 1 FROM sync_obj_pending WHERE uid=? AND closed=0",(uid,)).fetchone():conflict=True
+    if not adjudicated and not head and kind in ("active","run") and db.execute("SELECT 1 FROM sync_obj_pending WHERE uid=? AND closed=0",(uid,)).fetchone():conflict=True
     if kind=="active":
         other=db.execute("""SELECT owner FROM sync_obj WHERE kind='active' AND uid!=? AND seq IN
             (SELECT max(seq) FROM sync_obj GROUP BY uid) LIMIT 1""",(uid,)).fetchone()
         conflict=conflict or bool(other)
-    if kind=="run" and not conflict:
+    if kind=="run" and not conflict and not adjudicated:
         periods=[(i["start"],i["end"]) for i in d.get("intervals",[]) if i.get("work") and i.get("end") is not None]
         for r in db.execute("SELECT doc FROM sync_obj WHERE kind='run' AND owner!=? AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid)",(owner,)):
             others=json.loads(r[0]).get("intervals",[])

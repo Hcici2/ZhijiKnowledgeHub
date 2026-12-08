@@ -3145,7 +3145,7 @@ async function shortcutNewNote(event: KeyboardEvent) {
 
 interface NoteTask {
   id: number
-  record_id: number
+  record_id: number | null
   title: string
   due_date: string | null
   due_time: string | null
@@ -3305,7 +3305,10 @@ async function loadTasks() {
   }
 }
 
-async function openTaskSource(task: NoteTask) { return openSourceNote(task.record_id) }
+async function openTaskSource(task: NoteTask) {
+  if (task.record_id == null) return
+  return openSourceNote(task.record_id)
+}
 
 async function openSourceNote(recordId: number) {
   if (detailOpen.value && !allowReaderDismissal()) return
@@ -3345,10 +3348,10 @@ async function createTaskForNote() {
   }
 }
 
-async function refreshTaskViews(recordId: number) {
+async function refreshTaskViews(recordId: number | null) {
   if (authState.value !== 'ready') return
   const tasks = activeView.value === 'tasks' ? loadTasks() : undefined
-  const note = linkedRecord.value?.id === recordId ? loadLinkRecord(recordId, true) : undefined
+  const note = recordId != null && linkedRecord.value?.id === recordId ? loadLinkRecord(recordId, true) : undefined
   await Promise.all([tasks, note])
 }
 
@@ -3836,7 +3839,8 @@ onUnmounted(() => {
                 <span class="task-due" :class="{ 'task-overdue': isOverdue(task) }">
                   {{ task.due_date ? (isOverdue(task) ? '已逾期 · ' : '') : '无截止日期' }}{{ task.due_date }} {{ task.due_time || '' }}
                 </span>
-                <button type="button" class="note-toolbar-text task-source" :title="task.record_title" @click="openTaskSource(task)">{{ task.record_title }}</button>
+                <button v-if="task.record_id != null" type="button" class="note-toolbar-text task-source" :title="task.record_title" @click="openTaskSource(task)">{{ task.record_title }}</button>
+                <span v-else class="section-description task-source">{{ task.record_title || '手机独立任务' }}</span>
                 <div class="task-actions">
                 <button v-if="!task.completed_at && timerHub?.active?.task_id!==task.id" type="button" class="note-toolbar-text" :disabled="timerHub?.busy" @click="timerHub?.action(task.id,'start')">开始</button>
                 <button v-if="timerHub?.active?.task_id!==task.id" type="button" class="note-toolbar-text" @click="timerHub?.open(task.id,task.title,!!task.completed_at)">时间详情</button>

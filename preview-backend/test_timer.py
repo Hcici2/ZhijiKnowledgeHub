@@ -93,6 +93,11 @@ class FocusClock(unittest.TestCase):
         self.command('start')
         self.db.execute("UPDATE records SET deleted_at='trash' WHERE id=1")
         self.assertIsNone(active(self.db))
+        self.db.execute("UPDATE records SET deleted_at=NULL WHERE id=1")
+        self.command('start',at=100,tid=2)
+        self.db.execute("UPDATE note_tasks SET deleted_at='2026-12-03T00:01:00+08:00' WHERE id=2")
+        self.assertIsNone(active(self.db))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM timer_run WHERE task_id=2").fetchone()[0],1)
 
     def test_same_boot_uses_elapsed_time_after_crash_and_clock_adjustment(self):
         with patch('timer.BOOT','synthetic-boot'), patch('timer.elapsed',return_value=100):

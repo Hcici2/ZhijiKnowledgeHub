@@ -9,7 +9,7 @@ import MatchText from './MatchText.vue'
 import { vault } from './store.js'
 import './mobile.css'
 
-const notes=ref([]), page=ref('知识库'), current=ref(''), draft=ref(null)
+const notes=ref([]), shared=ref([]), page=ref('知识库'), current=ref(''), draft=ref(null)
 const query=ref(''), category=ref(''), tag=ref(''), order=ref('最近修改'), filters=ref(false)
 const version=ref(''), ready=ref(false), busy=ref(false), message=ref(''), searchInput=ref(null)
 const term=ref(''), replacement=ref(''), kind=ref('分类')
@@ -40,7 +40,11 @@ function collectUnused(){
 }
 const taskNote=ref('')
 function relatedTasks(){go('任务');taskNote.value=current.value}
-async function reloadNotes(){notes.value=(await vault.read()).notes}
+async function reloadNotes(){
+  const state=await vault.read()
+  notes.value=state.notes
+  shared.value=state.shared||[]
+}
 let syncing=false
 async function idleSync(){
  if(!native||!ready.value||busy.value||draft.value||document.hidden||page.value!=='知识库'||syncing)return
@@ -63,7 +67,15 @@ const draftKey='zhiji-mobile:draft:v1'
 const note=computed(()=>notes.value.find(n=>n.id===current.value))
 const active=computed(()=>notes.value.filter(n=>!n.deleted))
 const trash=computed(()=>notes.value.filter(n=>n.deleted).sort((a,b)=>b.deleted-a.deleted))
-const categories=computed(()=>[...new Set(active.value.map(n=>n.category).filter(Boolean))].sort())
+const sharedCategories=computed(()=>shared.value.filter(s=>s.kind==='category'&&!s.deleted&&s.value?.name).map(s=>String(s.value.name).trim()).filter(Boolean))
+const sharedTemplates=computed(()=>shared.value.filter(s=>s.kind==='template'&&!s.deleted&&s.value?.name).map(s=>({
+  id:s.id,name:String(s.value.name),content:String(s.value.content||''),category:String(s.value.category||''),
+  tags:Array.isArray(s.value.tags)?s.value.tags.join('，'):String(s.value.tags||'')
+})))
+const sharedSearches=computed(()=>shared.value.filter(s=>s.kind==='setting'&&!s.deleted&&s.value?.name).map(s=>({
+  id:s.id,name:String(s.value.name),query:String(s.value.query||''),category:String(s.value.category||'')
+})))
+const categories=computed(()=>[...new Set([...active.value.map(n=>n.category).filter(Boolean),...sharedCategories.value])].sort())
 const tags=computed(()=>[...new Set(active.value.flatMap(n=>tagList(n.tags)))].sort())
 const results=computed(()=>selectNotes(notes.value,query.value,category.value,tag.value,order.value))
 const heading=computed(()=>page.value==='知识库'?'我的知识库':page.value)
@@ -98,7 +110,7 @@ onMounted(async()=>{
   window.zhijiBack=back
   try{
     const state=await openStore()
-    notes.value=state.notes;version.value=state.build ? state.version+' · '+state.build : state.version
+    notes.value=state.notes;shared.value=state.shared||[];version.value=state.build ? state.version+' · '+state.build : state.version
     if(native){
       try{const timerState=await vault.desk({op:"read"});if(timerState.due)message.value="有任务或计时已到提醒时间，请在任务页查看。"}catch{message.value="任务提醒暂未刷新，可到任务页重试。"}
       locked.value=(await vault.lockSetting({})).enabled
@@ -122,7 +134,7 @@ async function run(fn){
   busy.value=true;message.value=''
   try{await fn()}catch(e){message.value=e.message||'操作失败，请重试'}finally{busy.value=false}
 }
-async function persist(rows){notes.value=(await writeNotes(rows)).notes}
+async function persist(rows){const s=await writeNotes(rows);notes.value=s.notes;if(s.shared)shared.value=s.shared}
 function save(){run(async()=>{
   const n={...draft.value,updated:Date.now()}
   await persist([n]);localStorage.removeItem(draftKey);draft.value=null;read(n)
@@ -169,7 +181,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <form role="search" @submit.prevent="submitSearch"><input ref="searchInput" type="search" enterkeyhint="search" placeholder="搜索笔记、分类或标签" aria-label="搜索笔记" :value="query" @input="query=$event.target.value" @compositionend="query=$event.target.value" @search="query=$event.target.value">
 <button v-if="query" type="button" aria-label="清除关键词" @click="query='';searchInput.focus()">清除</button><button>搜索</button></form>
 <div class="summary"><span aria-live="polite">{{results.length}} 条笔记</span><button :aria-expanded="filters" @click="filters=!filters">筛选与排序{{category||tag?' · 已筛选':''}}</button></div>
-<div v-if="filters" class="fields"><label>分类<select v-model="category"><option value="">全部分类</option><option v-for="c in categories">{{c}}</option></select></label><label>标签<select v-model="tag"><option value="">全部标签</option><option v-for="t in tags">{{t}}</option></select></label><label>排序<select v-model="order"><option>最近修改</option><option>最早创建</option><option>标题</option></select></label></div>
+<div v-if="filters" class="fields"><label>分类<select v-model="category"><option value="">全部分类</option><option v-for="c in categories">{{c}}</option></select></label><label>标签<select v-model="tag"><option value="">全部标签</option><option v-for="t in tags">{{t}}</option></select></label><label>排序<select v-model="order"><option>最近修改</option><option>最早创建</option><option>标题</option></select></label><div v-if="sharedSearches.length"><small>已同步筛选：</small><button v-for="s in sharedSearches" :key="s.id" type="button" @click="query=s.query;category=s.category">{{s.name}}</button></div></div>
 </template></header>
 <div v-if="message" class="message" role="status">{{message}}</div>
 <section class="scroll" :key="page" :class="{writing:!!draft}">
@@ -178,7 +190,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <article v-if="page==='阅读' && note"><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
 <button @click="documents('attach')">添加附件</button> <button @click="historyView">历史版本</button> <button @click="relatedTasks">关联任务</button></template><p><button class="danger" @click="remove">移入回收站</button></p></article>
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read"/>
-<Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :disabled="busy"/>
+<Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :templates="sharedTemplates" :disabled="busy"/>
 
 <SyncCenter v-if="native&&page==='设备与同步'" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
 <template v-if="native"><small>完整备份含笔记、回收站、历史、附件、任务、计时、每日回顾和草稿。ZIP 未加密，请保存至可信位置。</small>

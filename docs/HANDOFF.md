@@ -18,11 +18,11 @@
 3. **完成 P0 安全与同步可靠性加固并全部通过验证**：
    - `LanSync.java` / `SyncCenter.vue` / `syncState.js`：明确区分「撤销两端配对 (`forget`)」与「电脑离线或已撤销授权时仅解除本机配对 (`forgetLocal`)」；增强 HTTP 403/400 提示、私有 IPv4 校验与 `/pair` 协议版本校验。
    - `sync_lab/service.py`：为 `/pair` 与 `/conflicts` 补齐协议版本 `1` 强制校验及空配对码拒绝。
-   - 自动化测试通过证据：
-     - `mobile`：`vite build` 通过，`npm test` **7/7 通过**（含新增 `tests/sync.test.mjs`）。
-     - `sync_lab`：`test_sync_lab`、`test_safety`、`test_native_rows`、`test_release_migration` **8/8 通过**（含协议不兼容拒绝、TLS/配对码/令牌/操作重放负面测试、断线重启后附件续传、软删除保留历史与计时）。
-     - Android `LanTest` + `host_exchange_test.py`：**4/4 通过**（含离线本地解绑保留资料、不兼容协议与公网地址拒绝、跨端真实 TLS 证书指纹不匹配拒绝、错误配对码 403、双向附件与远端解绑验证）。
-     - Android `DeskTest` (9/9，含 Tink v2 26 MiB 流式加密与 v1 兼容)、`VaultTest` (1/1)、`LockGateTest` (1/1) 均已通过。
+4. **完成 P1 双端核心业务能力并全部通过验证**：
+   - `preview-backend/main.py`、`preview-backend/timer.py`、`frontend/src/App.vue`、`sync_lab/native_rows.py`：支持无关联笔记的手机任务在 Windows 普通待办页正常显示（`手机独立任务`）；任务删除改为软删除 (`deleted_at`)，由 `focus_task_soft_delete` 触发器停止活动计时并完整保留 `timer_run`/`timer_interval` 及统计历史，支持恢复。
+   - `sync_lab/conflicts.py`、`sync_lab/objects.py`、`sync_lab/windows_lab.py`、`mobile/SyncCenter.vue`：实现计时执行权/重叠区间冲突人工裁决（`keep_current` / `accept_incoming` / `keep_both` / `custom_intervals`，含 CAS 版本校验、非重叠校验与原始区间审计留存）。
+   - `LanObjects.java`、`KnowledgeStore.java`、`mobile/App.vue`、`mobile/Writer.vue`：将同步分类、模板和保存筛选接入手机端实际业务页面（分类筛选/选择器、套用模板、快捷筛选）。
+   - 验证结果：前端构建 + 18/18 单测、移动端构建 + 7/7 单测、`preview-backend`（`test_attachments` / `test_batch_organize` / `test_timer` 含软删除触发器）、`sync_lab` 8/8 测试、Android `LanTest` 4/4 + 跨端真实 TLS 联调全部通过。
 
 ## 三、可复用开发环境与构建/测试方法
 

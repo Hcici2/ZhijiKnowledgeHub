@@ -49,14 +49,26 @@ async function action(op, extra = {}) {
   }
 }
 
-const conflictIds = ref([]), selected = ref(null), merged = ref('')
+const conflictIds = ref([]), selected = ref(null), merged = ref(''), customStart = ref(''), customEnd = ref('')
+function toLocalInput(ms) {
+  if (!ms) return ''
+  const d = new Date(ms)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
 async function conflicts(id, choice) {
   if (running.value) return
   running.value = true
   try {
     if (choice) {
-      if (!confirm('将所选版本作为同步结果？')) return
-      await vault.lan({ op: 'conflicts', id, choice, version: selected.value.version, text: merged.value })
+      if (!confirm('将所选方案作为同步裁决结果？')) return
+      const payload = { op: 'conflicts', id, choice, version: selected.value.version, text: merged.value }
+      if (choice === 'custom_intervals') {
+        const s = new Date(customStart.value).getTime(), e = new Date(customEnd.value).getTime()
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e < s) throw new Error('请选择有效的起止时间')
+        payload.intervals = [{ start: s, end: e, work: true, device: 'manual' }]
+      }
+      await vault.lan(payload)
       selected.value = null
       msg.value = '已处理，点击立即同步接收结果'
     }
@@ -64,6 +76,9 @@ async function conflicts(id, choice) {
       const r = await vault.lan({ op: 'conflicts', id })
       selected.value = r
       merged.value = r.current?.body ?? r.current?.title ?? ''
+      const first = (r.incoming?.intervals || []).find(i => i.work) || r.incoming?.intervals?.[0]
+      customStart.value = toLocalInput(first?.start)
+      customEnd.value = toLocalInput(first?.end || r.incoming?.ended || r.incoming?.updated)
     } else {
       conflictIds.value = (await vault.lan({ op: 'conflicts' })).items
       if (!conflictIds.value.length) msg.value = '没有待处理的冲突'
@@ -134,7 +149,23 @@ onMounted(() => action('status'))
               <button @click="conflicts(selected.id, 'merge')">确认合并</button>
             </template>
           </template>
-          <p v-else>执行区间已分别保留，请核对两台设备的执行记录。</p>
+          <template v-else-if="['active', 'run'].includes(selected.kind)">
+            <details v-if="selected.overlappingRuns?.length" open><summary>关联冲突执行记录（{{ selected.overlappingRuns.length }} 条）</summary><pre>{{ JSON.stringify(selected.overlappingRuns, null, 2) }}</pre></details>
+            <p>检测到双端计时冲突，双方原始区间均已保留，请选择裁决方式：</p>
+            <button @click="conflicts(selected.id, 'keep_current')">保留电脑执行记录</button>
+            <button @click="conflicts(selected.id, 'accept_incoming')">采用本机执行区间</button>
+            <button @click="conflicts(selected.id, 'keep_both')">双方区间分别保留</button>
+            <details>
+              <summary>手动裁决有效工作区间</summary>
+              <label>开始时间<input type="datetime-local" v-model="customStart"></label>
+              <label>结束时间<input type="datetime-local" v-model="customEnd"></label>
+              <button @click="conflicts(selected.id, 'custom_intervals')">确认自定义区间</button>
+            </details>
+          </template>
+          <template v-else>
+            <p>交接状态冲突，请确认设备执行状态或保留当前记录。</p>
+            <button @click="conflicts(selected.id, 'keep_current')">保留当前状态</button>
+          </template>
         </section>
         <p>{{ info.transfer }} {{ info.notice }}</p>
       </template>

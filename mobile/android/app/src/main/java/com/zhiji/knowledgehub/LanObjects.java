@@ -80,4 +80,14 @@ final class LanObjects {
         }
         throw new IOException("已保存本批进度，请继续同步");
     }
+    static JSONArray shared(SQLiteDatabase db)throws Exception{
+        JSONArray out=new JSONArray();
+        try(Cursor t=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_meta'",null)){
+            if(!t.moveToFirst())return out;
+        }
+        try(Cursor c=db.rawQuery("SELECT v FROM lan_meta WHERE k LIKE 'shared/%' ORDER BY k",null)){
+            while(c.moveToNext())out.put(new JSONObject(c.getString(0)));
+        }
+        return out;
+    }
 }

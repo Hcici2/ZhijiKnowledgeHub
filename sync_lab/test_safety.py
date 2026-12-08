@@ -30,7 +30,33 @@ class SafetyTest(unittest.TestCase):
                 self.assertFalse(objects.commit(db,"phone",op(dict(a,kind="run"),h["seq"]))["conflict"])
                 span=[dict(work=True,start=100,end=200)]
                 self.assertFalse(objects.commit(db,"phone",op(dict(id=guid(),kind="run",intervals=span),0))["conflict"])
-                self.assertTrue(objects.commit(db,"pc",op(dict(id=guid(),kind="run",intervals=span),0))["conflict"])
+                overlap_op=op(dict(id=guid(),kind="run",intervals=span),0)
+                self.assertTrue(objects.commit(db,"pc",overlap_op)["conflict"])
+                # Manual timer interval adjudication: inspect overlapping runs and adjudicate with custom intervals
+                import conflicts
+                detail=conflicts.handle(db,"pc",dict(id=overlap_op["op"]))
+                self.assertEqual(detail["kind"],"run")
+                self.assertTrue(len(detail["overlappingRuns"])>=1)
+                # Reject overlapping custom intervals
+                with self.assertRaises(ValueError):
+                    conflicts.handle(db,"pc",dict(id=overlap_op["op"],version=detail["version"],choice="custom_intervals",
+                                                   intervals=[dict(start=100,end=200,work=True),dict(start=150,end=250,work=True)]))
+                # Accept non-overlapping manual adjudication & verify conflict closes and preserves audit metadata
+                adj=conflicts.handle(db,"pc",dict(id=overlap_op["op"],version=detail["version"],choice="custom_intervals",
+                                                  intervals=[dict(start=210,end=260,work=True)]))
+                self.assertTrue(adj["ok"])
+                self.assertNotIn(overlap_op["op"],conflicts.handle(db,"pc",{})["items"])
+                saved=json.loads(db.execute("SELECT doc FROM sync_obj WHERE uid=? ORDER BY seq DESC LIMIT 1",(adj["runId"],)).fetchone()[0])
+                self.assertEqual(saved["adjudicated"],"manual")
+                self.assertEqual(saved["worked"],50)
+                self.assertEqual(len(saved["originalIntervals"]),1)
+                # Also verify keep_both mode closes conflict and creates separate run
+                overlap2=op(dict(id=guid(),kind="run",intervals=[dict(work=True,start=120,end=180)]),0)
+                self.assertTrue(objects.commit(db,"pc",overlap2)["conflict"])
+                detail2=conflicts.handle(db,"pc",dict(id=overlap2["op"]))
+                both=conflicts.handle(db,"pc",dict(id=overlap2["op"],version=detail2["version"],choice="keep_both"))
+                self.assertTrue(both["ok"])
+                self.assertEqual(both["mode"],"keep_both")
     def test_copy_preserves_business_rows_and_attachment(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/"old.db";media=root/"attachments";media.mkdir();aid=guid()

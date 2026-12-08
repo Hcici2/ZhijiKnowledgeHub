@@ -64,8 +64,12 @@ def migrate(conn):
     ]
     for sql in definitions:
         conn.execute(sql)
+    task_cols = {row[1] for row in conn.execute("PRAGMA table_info(note_tasks)")}
+    if "deleted_at" not in task_cols:
+        conn.execute("ALTER TABLE note_tasks ADD COLUMN deleted_at TEXT")
     for name, condition, predicate in [
         ('task_complete','AFTER UPDATE OF completed_at ON note_tasks WHEN NEW.completed_at IS NOT NULL AND OLD.completed_at IS NULL','task_id=NEW.id'),
+        ('task_soft_delete','AFTER UPDATE OF deleted_at ON note_tasks WHEN NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL','task_id=NEW.id'),
         ('note_trash','AFTER UPDATE OF deleted_at ON records WHEN NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL','task_id IN(SELECT id FROM note_tasks WHERE record_id=NEW.id)'),
         ('task_remove','BEFORE DELETE ON note_tasks','task_id=OLD.id'),
     ]:
@@ -116,7 +120,7 @@ def active(db):
 
 
 def task(db, tid):
-    row = db.execute('SELECT t.* FROM note_tasks t JOIN records r ON r.id=t.record_id WHERE t.id=? AND r.deleted_at IS NULL',(tid,)).fetchone()
+    row = db.execute('SELECT t.* FROM note_tasks t LEFT JOIN records r ON r.id=t.record_id WHERE t.id=? AND t.deleted_at IS NULL AND (t.record_id IS NULL OR r.deleted_at IS NULL)',(tid,)).fetchone()
     if not row:
         raise HTTPException(404,'待办不存在')
     return row
@@ -154,8 +158,8 @@ def reconcile(db,now,wall=None):
             if r['policy']!='continue':
                 finish(db,r,due,r['policy']=='complete')
             event(db,'due:'+r['id'],r['id'],r['task_id'],'due',due,written,{'message':r['title']+' · 倒计时结束'})
-    for p in db.execute("""SELECT p.*,t.title FROM timer_task p JOIN note_tasks t ON t.id=p.task_id JOIN records r ON r.id=t.record_id
-        WHERE p.remind<=? AND p.notified IS NULL AND t.completed_at IS NULL AND r.deleted_at IS NULL""",(written,)).fetchall():
+    for p in db.execute("""SELECT p.*,t.title FROM timer_task p JOIN note_tasks t ON t.id=p.task_id LEFT JOIN records r ON r.id=t.record_id
+        WHERE p.remind<=? AND p.notified IS NULL AND t.completed_at IS NULL AND t.deleted_at IS NULL AND (t.record_id IS NULL OR r.deleted_at IS NULL)""",(written,)).fetchall():
         db.execute('UPDATE timer_task SET notified=? WHERE task_id=?',(written,p['task_id']))
         event(db,str(uuid4()),None,p['task_id'],'reminder',p['remind'],written,{'message':p['title']+' · 计划提醒'})
 

@@ -86,6 +86,11 @@ public class LanTest {
             }
             try{LanSync.action(ctx,db,new JSONObject().put("op","pair").put("invite","ZH1|192.168.1.2|38463|"+"a".repeat(64)+"|"));fail();}
             catch(IOException expected){}
+            // Verify shared objects synced into lan_meta are exposed to mobile UI
+            LanSync.set(db,"shared/cat-1",new JSONObject().put("id","cat-1").put("kind","category").put("deleted",0).put("value",new JSONObject().put("name","项目研究")).toString());
+            LanSync.set(db,"shared/tpl-1",new JSONObject().put("id","tpl-1").put("kind","template").put("deleted",0).put("value",new JSONObject().put("name","周报模板").put("content","本周进展")).toString());
+            JSONArray shared=LanObjects.shared(db);
+            assertEquals(2,shared.length());
         }
     }
     @Test public void windowsTlsRoundTrip()throws Exception{

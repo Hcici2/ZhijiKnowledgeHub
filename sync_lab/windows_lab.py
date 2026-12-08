@@ -169,21 +169,28 @@ def main():
             d[key]=value;store_obj(db,d,base)
         refresh()
     def decide_obj(which):
+        import conflicts as conflict_api
         if not items.curselection():return
         kind,key=keys[items.curselection()[0]]
         if kind!="objConflict":return
         with transaction(dbpath) as db:
-            c=db.execute("SELECT * FROM sync_obj_pending WHERE op=? AND closed=0",(key,)).fetchone()
-            head=db.execute("SELECT * FROM sync_obj WHERE uid=? ORDER BY seq DESC LIMIT 1",(c["uid"],)).fetchone()
-            incoming=json.loads(c["body"])
-            if incoming["kind"] in ("run","active"):raise ValueError("执行冲突已冻结，请先核对原设备记录")
-            if not messagebox.askyesno("确认","确认处理此实体冲突？"):return
-            d=json.loads(head["doc"]) if which=="电脑" and head else incoming
-            if which=="合并":
-                k="body" if "body" in d else "title";value=simpledialog.askstring("合并","输入合并内容",initialvalue=d.get(k,""))
-                if value is None:return
-                d[k]=value
-            store_obj(db,d,head["seq"] if head else 0);db.execute("UPDATE sync_obj_pending SET closed=1 WHERE op=?",(key,))
+            item=conflict_api.lookup(db,"windows",key,admin=True)
+            if item["kind"] in ("run","active"):
+                mode_map={"电脑":"keep_current","手机":"accept_incoming","合并":"keep_both"}
+                mode=mode_map.get(which,"keep_current")
+                prompt={"keep_current":"保留电脑当前执行记录，归档冲突？","accept_incoming":"采用传入执行区间作为已结束历史记录？","keep_both":"保留双方各自执行区间为独立历史记录？"}[mode]
+                if not messagebox.askyesno("计时区间裁决",prompt):return
+                conflict_api.handle(db,"windows",dict(id=key,version=item["version"],choice=mode),admin=True)
+            else:
+                if not messagebox.askyesno("确认","确认处理此实体冲突？"):return
+                choice={"电脑":"current","手机":"incoming","合并":"merge"}[which]
+                text=None
+                if choice=="merge":
+                    base_doc=item["current"] or item["incoming"]
+                    k="body" if "body" in base_doc else "title"
+                    text=simpledialog.askstring("合并","输入合并内容",initialvalue=base_doc.get(k,""))
+                    if text is None:return
+                conflict_api.handle(db,"windows",dict(id=key,version=item["version"],choice=choice,text=text),admin=True)
         refresh()
     obar=ttk.Frame(objpage);obar.pack()
     for label,kind in (("新建任务","task"),("按日期写回顾","review"),("编辑选中项","edit")):

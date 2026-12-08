@@ -228,18 +228,52 @@ def init_db():
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS note_tasks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+                    record_id INTEGER REFERENCES records(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
                     due_date TEXT,
                     completed_at TEXT
                 )
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS note_tasks_record ON note_tasks(record_id)")
-            task_columns = {row[1] for row in conn.execute("PRAGMA table_info(note_tasks)")}
+            task_info = conn.execute("PRAGMA table_info(note_tasks)").fetchall()
+            task_columns = {row[1] for row in task_info}
             if "due_time" not in task_columns:
                 conn.execute("ALTER TABLE note_tasks ADD COLUMN due_time TEXT")
             if "priority" not in task_columns:
                 conn.execute("ALTER TABLE note_tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+            if "deleted_at" not in task_columns:
+                conn.execute("ALTER TABLE note_tasks ADD COLUMN deleted_at TEXT")
+            record_id_col = next((row for row in task_info if row[1] == "record_id"), None)
+            if record_id_col and record_id_col[3] == 1:
+                conn.commit()
+                conn.execute("PRAGMA foreign_keys = OFF")
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("""
+                        CREATE TABLE note_tasks_v2 (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            record_id INTEGER REFERENCES records(id) ON DELETE CASCADE,
+                            title TEXT NOT NULL,
+                            due_date TEXT,
+                            completed_at TEXT,
+                            due_time TEXT,
+                            priority INTEGER NOT NULL DEFAULT 0,
+                            deleted_at TEXT
+                        )
+                    """)
+                    conn.execute("""
+                        INSERT INTO note_tasks_v2(id, record_id, title, due_date, completed_at, due_time, priority, deleted_at)
+                        SELECT id, record_id, title, due_date, completed_at, due_time, priority, deleted_at FROM note_tasks
+                    """)
+                    conn.execute("DROP TABLE note_tasks")
+                    conn.execute("ALTER TABLE note_tasks_v2 RENAME TO note_tasks")
+                    conn.execute("CREATE INDEX IF NOT EXISTS note_tasks_record ON note_tasks(record_id)")
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON")
 
             # 读取当前已经存在的字段
             existing_columns = {
@@ -1059,15 +1093,16 @@ def active_record(conn, record_id):
 
 
 def query_tasks(conn, record_id=None):
-    conditions = "r.deleted_at IS NULL"
+    conditions = "t.deleted_at IS NULL AND (t.record_id IS NULL OR r.deleted_at IS NULL)"
     params = []
     if record_id is not None:
-        conditions += " AND t.record_id = ?"
+        conditions = "t.deleted_at IS NULL AND t.record_id = ? AND r.deleted_at IS NULL"
         params.append(record_id)
     rows = conn.execute(f"""
         SELECT t.id, t.record_id, t.title, t.due_date, t.due_time, t.priority, t.completed_at,
-               COALESCE(NULLIF(trim(r.title), ''), substr(r.content, 1, 45)) AS record_title
-        FROM note_tasks t JOIN records r ON t.record_id = r.id
+               CASE WHEN t.record_id IS NULL THEN '手机独立任务'
+                    ELSE COALESCE(NULLIF(trim(r.title), ''), substr(r.content, 1, 45)) END AS record_title
+        FROM note_tasks t LEFT JOIN records r ON t.record_id = r.id
         WHERE {conditions}
         ORDER BY t.completed_at IS NOT NULL, t.due_date IS NULL, t.due_date,
                  COALESCE(t.due_time, '23:59'), t.priority DESC, t.id DESC
@@ -1115,8 +1150,8 @@ def batch_tasks(batch: NoteTaskBatch):
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         count = conn.execute(f"""
-            SELECT count(*) FROM note_tasks t JOIN records r ON r.id = t.record_id
-            WHERE t.id IN ({placeholders}) AND r.deleted_at IS NULL
+            SELECT count(*) FROM note_tasks t LEFT JOIN records r ON r.id = t.record_id
+            WHERE t.id IN ({placeholders}) AND t.deleted_at IS NULL AND (t.record_id IS NULL OR r.deleted_at IS NULL)
         """, ids).fetchone()[0]
         if count != len(ids):
             raise HTTPException(409, "部分待办已被移除，请刷新后重新选择。本次没有修改任何待办。")
@@ -1155,8 +1190,10 @@ def edit_task(task_id: int, task: NoteTaskDetails):
     with get_db() as conn:
         cursor = conn.execute("""
             UPDATE note_tasks SET title = ?, due_date = ?, due_time = ?, priority = ?
-            WHERE id = ? AND EXISTS (
-                SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL AND (
+                record_id IS NULL OR EXISTS (
+                    SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+                )
             )
         """, (*details, task_id))
         if not cursor.rowcount:
@@ -1171,8 +1208,10 @@ def set_task_state(task_id: int, task: NoteTaskState):
         cursor = conn.execute("""
             UPDATE note_tasks
             SET completed_at = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(completed_at, ?) END
-            WHERE id = ? AND EXISTS (
-                SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+            WHERE id = ? AND deleted_at IS NULL AND (
+                record_id IS NULL OR EXISTS (
+                    SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+                )
             )
         """, (completed_at, completed_at, task_id))
         if not cursor.rowcount:
@@ -1182,12 +1221,16 @@ def set_task_state(task_id: int, task: NoteTaskState):
 
 @app.delete("/api/tasks/{task_id}", dependencies=[Depends(require_session)])
 def delete_task(task_id: int):
+    deleted_at = datetime.now().astimezone().isoformat(timespec="seconds")
     with get_db() as conn:
         cursor = conn.execute("""
-            DELETE FROM note_tasks WHERE id = ? AND EXISTS (
-                SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+            UPDATE note_tasks SET deleted_at = ?
+            WHERE id = ? AND deleted_at IS NULL AND (
+                record_id IS NULL OR EXISTS (
+                    SELECT 1 FROM records r WHERE r.id = note_tasks.record_id AND r.deleted_at IS NULL
+                )
             )
-        """, (task_id,))
+        """, (deleted_at, task_id))
         if not cursor.rowcount:
             raise HTTPException(404, "待办不存在，或原笔记已移入回收站。")
     return {"success": True}

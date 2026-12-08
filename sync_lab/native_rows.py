@@ -78,8 +78,9 @@ def archive_row(db,t,key,removed,stamp):
         d["deleted"]=0
         if t=="note_tasks":
             timer=db.execute("SELECT * FROM timer_task WHERE task_id=?",(key,)).fetchone()
-            d.update(title=r["title"],note=note_uid(db,r["record_id"]),due=milliseconds(r["due_date"]+"T"+(r["due_time"] or "00:00")) if r["due_date"] else 0,priority=r["priority"],
-                     completed=milliseconds(r["completed_at"]),plan=(timer["start"] or 0)*1000 if timer else 0,planEnd=(timer["end"] or 0)*1000 if timer else 0,reminder=(timer["remind"] or 0)*1000 if timer else 0)
+            deleted_val=milliseconds(r["deleted_at"]) if "deleted_at" in r.keys() and r["deleted_at"] else 0
+            d.update(title=r["title"],note=note_uid(db,r["record_id"]) if r["record_id"] is not None else "",due=milliseconds(r["due_date"]+"T"+(r["due_time"] or "00:00")) if r["due_date"] else 0,priority=r["priority"],
+                     completed=milliseconds(r["completed_at"]),deleted=deleted_val,plan=(timer["start"] or 0)*1000 if timer else 0,planEnd=(timer["end"] or 0)*1000 if timer else 0,reminder=(timer["remind"] or 0)*1000 if timer else 0)
         elif t=="daily_reviews":d.update(day=r["day"],body=r["content"])
         elif t=="record_versions":
             note=note_uid(db,r["record_id"]);at=milliseconds(r["captured_at"])
@@ -139,11 +140,16 @@ def project_files(root,db,uid,files):
     finally:db.execute("DELETE FROM sync_guard")
 
 def project_object(db,d):
-    """Publish accepted review/task changes to the existing Vue queries within the receipt transaction."""
+    """Publish accepted review/task/history/category changes to the existing Vue queries within the receipt transaction."""
     kind=d["kind"]
-    if kind not in ("review","task","history"):return
+    if kind not in ("review","task","history","category"):return
     db.execute("INSERT INTO sync_guard VALUES(1)")
     try:
+        if kind=="category":
+            name=(d.get("value") or {}).get("name","")
+            if name and not d.get("deleted") and db.execute("SELECT 1 FROM sqlite_master WHERE name='categories'").fetchone():
+                db.execute("INSERT OR IGNORE INTO categories VALUES(?)",(name,))
+            return
         if kind=="history":
             if db.execute("SELECT 1 FROM sync_native_ids WHERE kind='record_versions' AND uid=?",(d["id"],)).fetchone():return
             local=db.execute("SELECT local FROM sync_ids WHERE uid=?",(d.get("note"),)).fetchone()
@@ -163,17 +169,23 @@ def project_object(db,d):
             else:db.execute("INSERT INTO daily_reviews VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at",(day,d.get("body",""),iso(d.get("updated",0))))
             return
         mapped_row=db.execute("SELECT local FROM sync_native_ids WHERE kind='note_tasks' AND uid=?",(d["id"],)).fetchone()
-        note=db.execute("SELECT local FROM sync_ids WHERE uid=?",(d.get("note",""),)).fetchone()
-        if d.get("deleted") or not note:
-            # A task without a parent remains in the sync center. Native deletion cascades into timer history.
+        note_id=d.get("note","")
+        note=db.execute("SELECT local FROM sync_ids WHERE uid=?",(note_id,)).fetchone() if note_id else None
+        if d.get("deleted"):
+            if mapped_row:
+                # Soft-delete hides the task from normal Windows todo views while preserving timer_run / timer_interval history.
+                db.execute("UPDATE note_tasks SET deleted_at=? WHERE id=?",(iso(d["deleted"]),mapped_row[0]))
             return
+        if note_id and not note:
+            return
+        record_id=note[0] if note else None
         due=datetime.datetime.fromtimestamp(d["due"]/1000) if d.get("due") else None
-        vals=(note[0],d["title"],due.date().isoformat() if due else None,due.strftime("%H:%M") if due else None,iso(d["completed"]) if d.get("completed") else None,d.get("priority",0))
+        vals=(record_id,d["title"],due.date().isoformat() if due else None,due.strftime("%H:%M") if due else None,iso(d["completed"]) if d.get("completed") else None,d.get("priority",0))
         if mapped_row:
             local=mapped_row[0]
-            db.execute("UPDATE note_tasks SET record_id=?,title=?,due_date=?,due_time=?,completed_at=?,priority=? WHERE id=?",(*vals,local))
+            db.execute("UPDATE note_tasks SET record_id=?,title=?,due_date=?,due_time=?,completed_at=?,priority=?,deleted_at=NULL WHERE id=?",(*vals,local))
         else:
-            local=db.execute("INSERT INTO note_tasks(record_id,title,due_date,due_time,completed_at,priority) VALUES(?,?,?,?,?,?)",vals).lastrowid
+            local=db.execute("INSERT INTO note_tasks(record_id,title,due_date,due_time,completed_at,priority,deleted_at) VALUES(?,?,?,?,?,?,NULL)",vals).lastrowid
             db.execute("INSERT INTO sync_native_ids VALUES('note_tasks',?,?)",(str(local),d["id"]))
         seconds=lambda field: int(d[field]/1000) if d.get(field) else None
         db.execute("UPDATE timer_task SET uid=?,start=?,end=?,remind=? WHERE task_id=?",(uuid.UUID(d["id"]).hex,seconds("plan"),seconds("planEnd"),seconds("reminder"),local))
