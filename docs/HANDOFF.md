@@ -1,7 +1,7 @@
 # 知己 Knowledge Hub · 最新 AI 开发交接记录
 
 最后更新：2026-12-08  
-当前负责代理：Gemini（接续 Codex）
+当前负责代理：Gemini（ZH-SYNC-003 断点续接）
 
 ## 一、Git 状态快照
 
@@ -12,29 +12,29 @@
   - `d46266a`：建立统一 AI 交接文档体系与精确 `.gitignore`
   - `d62615f`：P0 安全、本地/远端解绑区分、协议校验与负面测试
   - `6f12fcf`：P1 无关联笔记任务、任务软删除保留计时历史、计时人工区间裁决、手机端共享对象接入
-  - 本次提交：递增 Android 测试版本至 `0.1.6-test`（`versionCode 7`），更新 `sync_lab/README.md` 与双端测试包校验记录
+  - `b333135`：递增 Android 测试版本至 `0.1.6-test`（`versionCode 7`），记录双端测试包校验哈希
+  - `080b25e`（ZH-SYNC-003 第一阶段）：将局域网同步运行服务正式集成进 Windows 主后端 (`preview-backend/sync_runtime.py` + `preview-backend/main.py`)，升级为每库持久 CA 根证书固定 + 跨 IP 自动签发叶子证书 (`sync_lab/service.py` / `sync_lab/discover.py`)，并新增纯本地离线 SVG 二维码生成 (`preview-backend/qr_local.py`)
+  - `d1538a1`（ZH-SYNC-003 第二阶段）：新增 Android 自动同步协调器 (`mobile/syncCoordinator.js`)，接入笔记保存/任务变更/网络恢复/回到前台触发与草稿延迟刷新 (`mobile/App.vue`、`mobile/TimeDesk.vue`、`KnowledgeStore.java`)，支持 CA 根指纹跨 IP 自动发现重连、仅 Wi-Fi 同步附件策略 (`LanSync.java`) 并引入离线二维码解码库 (`jsqr`)
+  - 本次提交：补齐网络中断前的阶段一、阶段二交接记录与实测复核基线
 - **正式主干参考**：`origin/main` 保持在 `ec0f3af`（v0.3.1），**未做任何改动**
-- **本地工作区**：干净，隔离测试构建产物位于被 `.gitignore` 忽略的 `release/sync-lab-0.1.6/` 目录。
+- **本地工作区**：干净，隔离构建产物目录（如 `release/sync-lab-0.1.6/`）已由 `.gitignore` 忽略。
 
-## 二、本轮已完成工作
+## 二、ZH-SYNC-003 断点复核结果（已完成与中断位置）
 
-1. **保护 Codex 基线**：原样提交 35 个暂存文件为 `4157b41`，完成全套基线测试后已推送至 `origin/feature/zh-sync-001`。
-2. **建立统一 AI 交接体系**：完善 `AGENTS.md`，新增 `docs/DEVELOPMENT_STATUS.md`、`docs/HANDOFF.md`、`docs/DECISIONS.md`，精确更新 `.gitignore`（提交 `d46266a`）。
-3. **完成 P0 安全与同步可靠性加固并全部通过验证**：
-   - `LanSync.java` / `SyncCenter.vue` / `syncState.js`：明确区分「撤销两端配对 (`forget`)」与「电脑离线或已撤销授权时仅解除本机配对 (`forgetLocal`)」；增强 HTTP 403/400 提示、私有 IPv4 校验与 `/pair` 协议版本校验。
-   - `sync_lab/service.py`：为 `/pair` 与 `/conflicts` 补齐协议版本 `1` 强制校验及空配对码拒绝。
-4. **完成 P1 双端核心业务能力并全部通过验证（提交 `6f12fcf`）**：
-   - `preview-backend/main.py`、`preview-backend/timer.py`、`frontend/src/App.vue`、`sync_lab/native_rows.py`：支持无关联笔记的手机任务在 Windows 普通待办页正常显示（`手机独立任务`）；任务删除改为软删除 (`deleted_at`)，由 `focus_task_soft_delete` 触发器停止活动计时并完整保留 `timer_run`/`timer_interval` 及统计历史，支持恢复。
-   - `sync_lab/conflicts.py`、`sync_lab/objects.py`、`sync_lab/windows_lab.py`、`mobile/SyncCenter.vue`：实现计时执行权/重叠区间冲突人工裁决（`keep_current` / `accept_incoming` / `keep_both` / `custom_intervals`，含 CAS 版本校验、非重叠校验与原始区间审计留存）。
-   - `LanObjects.java`、`KnowledgeStore.java`、`mobile/App.vue`、`mobile/Writer.vue`：将同步分类、模板和保存筛选接入手机端实际业务页面。
-5. **构建并校验双端可联调测试候选包（版本 `0.1.6-test` / `versionCode 7`）**：
-   - `mobile/android/app/build.gradle` 递增默认 `versionCode` 至 `7`（`0.1.6-test`），执行 `npm run sync` + Gradle `:app:assembleDebug`，复用既有调试签名。
-   - 构建 Windows 独立同步测试候选程序 `ZhijiSyncLab.exe` 与候选安装器 `ZhijiSyncLab-Setup.exe`，执行 `ZhijiSyncLab-Setup.exe --verify` 返回 `0`。
-   - 隔离工作台启动自测通过：`/` 返回前端页面，`/api/health` 返回 `desktop_ready=True, sync_lab=True`，`/api/auth/status` 返回 `needs_setup=True, authenticated=False`。
-   - **构建产物 SHA-256（位于未纳入 Git 的本地 `release/sync-lab-0.1.6/`）**：
-     - `ZhijiSyncLab.exe`（23,338,496 字节）：`C513970182F276F84BEA0DAAF250AF2BD77DF8C3A485B1604153F65FBFA1AFDC`
-     - `ZhijiSyncLab-Setup.exe`（23,360,000 字节）：`E3F3DD71C669FF125301ED746854772DCB14F6F0B0EC6DEFB8AB9C83E4634ACA`
-     - `zhiji-android-0.1.6-test-vc7.apk`（5,582,809 字节，包名 `com.zhiji.knowledgehub.test`，`0.1.6-test` / `versionCode 7`）：`67F62B02380F7BDD6B357F3E3FF3C2BE18D57DCB753C718B591BCF0B036AB5D3`
+上一轮在推送第二阶段提交 `d1538a1` 后因 API 网络连接异常（`tls: bad record MAC`）中断，未留存未提交脏文件，现已完整复核并进入第三阶段：
+
+1. **第一阶段（`080b25e`）已核实通过**：
+   - `preview-backend/sync_runtime.py` 提供 `/api/sync/status`、`/api/sync/settings`、`/api/sync/pair/start`、`/api/sync/check`、`/api/sync/devices/{id}/revoke`、`/api/sync/conflicts`、`/api/sync/conflicts/{id}`、`/api/sync/conflicts/{id}/resolve` 全套接口；`/api/health` 返回 `sync_integrated: true`。
+   - `preview-backend/test_sync_runtime.py` 实测通过 **2/2**（本地二维码 SVG 矩阵校验、服务启停/配对/跨 IP 证书链重连与冲突处理）。
+   - `sync_lab` 全套测试实测通过 **8/8**（`test_native_rows`、`test_release_migration`、`test_safety`、`test_sync_lab`）。
+   - `preview-backend` 核心后端测试实测通过（`test_attachments` 1/1、`test_batch_organize` 1/1、`test_timer` 4/4）。
+2. **第二阶段（`d1538a1`）已核实通过**：
+   - `frontend` 构建成功，单元测试 **18/18** 通过。
+   - `mobile` 构建成功，JS 单元测试 **7/7** 通过（注：`syncCoordinator.js` 专属回归测试将在第四阶段补齐）。
+   - Android `:app:testDebugUnitTest`（离线 Robolectric）实测通过 **15 项通过、0 失败**（`ExampleUnitTest` 1/1、`DeskTest` 9/9、`LockGateTest` 1/1、`VaultTest` 1/1、`LanTest` 3/3；`LanTest.windowsTlsRoundTrip` 需由 `host_exchange_test.py` 提供实时 TLS 夹具，故单跑时跳过 1 项，将在第四阶段执行完整跨实现 TLS 回归）。
+3. **当前中断恢复位置（即将开始第三阶段）**：
+   - Windows 前端 `frontend/src/App.vue` 的「设备与同步」仍停留在旧的「打开同步中心」占位按钮，尚未渲染统一同步中心组件、二维码配对、自动刷新与冲突可视化对比。
+   - Android 端 `mobile/SyncCenter.vue` 尚未消费 `coordinator` 实时状态、扫码配对（`jsqr`）、自动同步/自动重连/仅 Wi-Fi 同步附件开关及统一灰绿视觉卡片。
 
 ## 三、可复用开发环境与构建/测试方法
 
@@ -63,6 +63,7 @@ cd mobile; npm run build; npm test
 preview-backend\.venv\Scripts\python.exe -m unittest discover -s preview-backend -p "test_attachments.py"
 preview-backend\.venv\Scripts\python.exe -m unittest discover -s preview-backend -p "test_batch_organize.py"
 preview-backend\.venv\Scripts\python.exe -m unittest discover -s preview-backend -p "test_timer.py"
+preview-backend\.venv\Scripts\python.exe -m unittest discover -s preview-backend -p "test_sync_runtime.py" -v
 $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unittest discover -s sync_lab -p "test_*.py" -v
 
 # 4. Android App 单元测试（只运行 :app:testDebugUnitTest，避免离线解析 :capacitor-android 的未缓存测试依赖）
@@ -74,14 +75,11 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 
 1. **Gradle 测试目标**：必须运行 `:app:testDebugUnitTest`（而非根任务 `testDebugUnitTest`），否则 `:capacitor-android` 在 `--offline` 下会因未缓存 `mockito-core`/`org.json` 而失败。
 2. **Robolectric 离线模式**：不传 `robolectric.offline=true` 和 `robolectric.dependency.dir` 会尝试联网下载 Android 9 jar 导致卡住。
-3. **实体机验收待完成**：当前仅有主机端模拟与同机局域网 TLS 联调证据，真机跨 Wi-Fi 验收待 P0/P1 修复并构建新测试包后进行。
+3. **实体机验收待完成**：当前仅有主机端模拟与同机局域网 TLS 联调证据，真机跨 Wi-Fi 验收须待本轮构建 `0.1.7-test`（`versionCode 8`）及 Windows 集成候选版后由真实设备执行。
 
 ## 五、剩余任务与下一步最小操作
 
-- **当前等待用户使用合成资料开展真机双端联调验收**：
-  1. 在隔离测试环境运行 `ZhijiSyncLab.exe`（或 `ZhijiSyncLab-Setup.exe`），在手机覆盖安装 `zhiji-android-0.1.6-test-vc7.apk`（安装前建议先导出旧测试版备份）。
-  2. 按真机清单完成配对、双向同步、断网重连、冲突比较/合并、计时冲突裁决与离线本地解绑实测，并记录实体机反馈。
-- **P2（非阻塞体验优化）**：
-  1. 统一双端同步中心视觉样式与交互细节（延续灰绿色中文规范）。
-  2. 优化移动端分类选择弹窗体验。
-  3. 补充历史附件引用全链路与大容量 4 GiB 压力验证。
+1. **第三阶段（下一步立即执行）**：建设 Windows（`frontend/src/components/SyncCenter.vue` 集成进 `App.vue` 设置页与顶栏同步状态/自动刷新）与 Android（升级 `mobile/SyncCenter.vue`、`App.vue` 扫码配对与统一灰绿卡片）统一同步中心界面，并改造 Windows 候选入口直接打开正式知己工作台而非强制使用独立 Tkinter 同步程序。
+2. **第四阶段**：补齐自动同步协调器、断网恢复、CA 指纹跨 IP 重新发现、冲突保护与草稿安全全套自动化与跨实现 TLS 回归测试。
+3. **第五阶段**：启动隔离预览并获取 Windows 与 Android 同步中心实际运行界面截图，复核灰绿视觉与交互质量。
+4. **第六阶段**：构建 Windows 完整集成候选版及 Android `0.1.7-test`（`versionCode 8`）APK，核对 SHA-256 哈希、隔离启动自测并同步交接记录与远程推送。

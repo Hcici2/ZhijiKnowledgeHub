@@ -8,58 +8,50 @@
 |---|---|---|---|
 | Windows 正式版 | 已发布并稳定运行 | `main` (`ec0f3af`) / `v0.3.1` | 正式独立桌面软件，具备正式签名、GitHub 在线升级与资料迁移能力。**开发期禁止改动正式安装与真实资料。** |
 | Android 离线基础版 | 阶段完成 | `feature/android-offline-foundation` (`58c6884`) / `0.1.4-test` (`versionCode 5`) | 独立 APK（`com.zhiji.knowledgehub.test`），支持离线 SQLite 笔记、中文检索、分类标签、回收站、草稿保护、附件、历史版本、应用锁、备份恢复、任务计时与每日回顾。 |
-| 双端局域网同步（ZH-SYNC-001） | P0/P1 源码与主机联调通过，待真机跨网验收 | `feature/zh-sync-001` / Android `0.1.6-test` (`versionCode 7`) | 已完成 P0 安全/解绑/协议加固与 P1 无关联笔记任务、软删除保留计时历史、计时人工区间裁决及共享对象接入；已构建独立双端测试候选包，待真机跨 Wi-Fi 实测。 |
+| 双端局域网同步（ZH-SYNC-001 / ZH-SYNC-003） | 阶段一/二已提交并复核，进入阶段三统一界面集成 | `feature/zh-sync-001` @ `d1538a1`（目标 Android `0.1.7-test` / `versionCode 8`） | 已完成 P0/P1 安全与业务能力，并在 ZH-SYNC-003 阶段一、二完成 Windows 集成同步运行服务、CA 根指纹跨 IP 自动重连、本地 SVG 二维码与 Android 自动同步协调器；正在推进统一同步中心 UI、回归测试、实机界面核验与双端候选构建。 |
 
-## 二、ZH-SYNC-001 阶段完成度
+## 二、ZH-SYNC-003 阶段进展
+
+| 阶段 | 状态 | 提交 / 证据 | 说明 |
+|---|---|---|---|
+| 第一阶段：Windows 集成同步运行服务与跨 IP 安全重连 | 已完成并复核 | `080b25e` | `preview-backend/sync_runtime.py` 托管在 FastAPI 生命周期内，暴露 `/api/sync/*` 接口；采用每库持久 CA 根证书 + 按私网 IP 动态签发叶子证书；`qr_local.py` 纯本地离线生成配对 SVG；`test_sync_runtime.py` 2/2 与 `sync_lab` 8/8 通过。 |
+| 第二阶段：Android 自动同步协调器、CA 重发现与 Wi-Fi 附件策略 | 已完成并复核 | `d1538a1` | `mobile/syncCoordinator.js` 实现防抖合并、单飞互斥、退避重试与草稿保护延迟刷新；`LanSync.java` 实现 2 级证书链 CA 指纹校验、UDP 发现自动重定位、仅 Wi-Fi 附件传输及 `NetworkCallback`/前台事件通知；Android 单元 15 项通过，移动端 JS 7/7 通过。 |
+| 第三阶段：Windows 与 Android 统一同步中心界面 | 待开始（当前恢复点） | — | 将完整同步中心嵌入 Windows 正式工作台（设置 → 设备与同步、同步状态提示、同步后无感刷新列表/阅读/任务，不再依赖独立同步工具），同步升级 Android `SyncCenter.vue`（二维码扫码、自动同步/重连/Wi-Fi 附件开关、冲突可视化裁决与灰绿统一视觉）。 |
+| 第四阶段：自动同步、断网恢复、跨 IP 重发现、冲突保护与草稿安全回归 | 待开始 | — | 补齐 `syncCoordinator.js` 单元测试、Android CA 重发现与 Wi-Fi 策略单测、跨实现真实 TLS 联调（`host_exchange_test.py`）与前后端全量回归。 |
+| 第五阶段：实际运行界面截图与视觉交互检查 | 待开始 | — | 在隔离测试账号下通过浏览器验证桌面与移动端同步中心交互并留存界面检查证据。 |
+| 第六阶段：Windows 集成候选版与 Android `0.1.7-test` (`versionCode 8`) 构建 | 待开始 | — | 构建 Windows 完整集成候选程序/安装器与 Android `0.1.7-test`（`versionCode 8`）APK，核验哈希与隔离自测。 |
+
+## 三、前期已完成基础能力（ZH-SYNC-001 A/B/C 阶段）
 
 ### A 阶段：全局 UUID、数据模型、安全配对与笔记双向同步
 - **已通过源码与主机/TLS 测试**：
   - Windows 保留原整数主键，通过 `sync_ids` + SQLite 触发器记录笔记变更 (`sync_changes`)。
-  - Windows 私网 HTTPS 服务（TLS >= 1.2，ECDSA 自签证书 + IP SAN + SHA-256 指纹固定）、3 分钟一次性配对码 (`ZH1|ip|port|pin|code`)、Bearer 令牌摘要持久化与解绑撤销。
+  - Windows 私网 HTTPS 服务（TLS >= 1.2，每库持久 ECDSA CA 根身份 + IP SAN 叶子证书链 + CA SHA-256 指纹固定）、3 分钟一次性配对码 (`ZH1|ip|port|pin|code`)、Bearer 令牌摘要持久化与解绑撤销。
   - Android 端 `LanSync.java` 持久化发送队列 (`lan_queue`)、检查点游标、幂等收据校验、重复同步防护、并发冲突双版本留存。
-  - 跨实现真实 TLS 联调（`sync_lab/host_exchange_test.py` + `LanTest.windowsTlsRoundTrip`）在局域网 IP 上通过。
-- **P0 已加固并通过自动化/TLS 验证**：
-  - 手机端已区分「撤销两端配对 (`forget`)」与「电脑离线/已撤销时仅解除本机配对 (`forgetLocal`)」，本机解绑保留全部笔记、附件、历史、任务队列与资料库绑定。
-  - 配对 (`/pair`)、交换 (`/exchange`)、对象 (`/objects`)、冲突 (`/conflicts`) 均强制校验 `protocol == 1`，不兼容版本直接拒绝写入。
-  - 已补齐安全与可靠性负面测试：TLS 证书指纹不匹配拒绝、默认非固定 CA 拒绝、过期/错误/重放配对码拒绝、缺失/错误/撤销后 Bearer 令牌拒绝、操作 ID 篡改重放拒绝、公网/非法 IP 拒绝、服务中断重启后 64 KiB 附件断点续传、重复投递幂等、软删除保留历史与计时记录。
-  - Android Tink v2 流式加密备份（4 GiB 上限）与 v1 旧版兼容解密及篡改拒绝已通过主机测试（`DeskTest` 9/9）。
+  - P0 已加固：显式区分「撤销两端配对 (`forget`)」与「仅解除本机配对 (`forgetLocal`)」；全接口强校验 `protocol == 1`；补齐安全与可靠性负面测试。
 
 ### B 阶段：附件、历史版本、回收站、分类标签与冲突保护
 - **已通过源码与主机/单元测试**：
-  - 附件按 SHA-256 标识、64 KiB 分块上传下载、`.part` 暂存校验后原子可见、单件 256 MiB 上限与断点续传。
+  - 附件按 SHA-256 标识、64 KiB 分块上传下载、`.part` 暂存校验后原子可见、单件 256 MiB 上限、断点续传与仅 Wi-Fi 传输策略。
   - 笔记软删除墓碑同步、历史版本双向同步、笔记/任务/每日回顾冲突比较与人工合并。
-- **P1 已补齐并通过源码/主机测试**：
-  - 手机端 `KnowledgeStore.snapshot()` 已透出同步的共享对象（`shared`）；移动端已将同步分类合并至筛选/写笔记分类器，写笔记支持套用同步模板，知识库筛选支持使用已同步保存筛选；Windows 端亦支持投影同步分类至 `categories`。
-- **仍待深度验证**：
-  - 历史附件引用全链路与 4 GiB 大容量极限场景的独立压测。
+  - 同步分类、模板、保存筛选已接入移动端业务页面及 Windows `categories`。
 
 ### C 阶段：任务、计时、每日回顾同步与跨设备恢复
 - **已通过源码与主机/单元测试**：
   - 任务、每日回顾、计时执行区间的双向对象通道 (`objects.py` / `LanObjects.java`)。
-  - 单设备活动计时执行权防并发约束、系统重启/时钟变更提示 (`clockWarning`)、计时交接 (`offer`/`take`) 基础通路。
-  - Android 加密备份升级至 Tink Streaming AEAD v2（解压上限 4 GiB，兼容 v1 解密，26 MiB 加密往返与篡改拒绝已通过主机测试）。
-- **P1 已补齐并通过源码/主机测试**：
-  - Windows `note_tasks` 支持可空 `record_id` 与软删除字段 `deleted_at`（兼容存量 `0.3.1` 迁移库自动升级），手机创建的无关联笔记任务已在 Windows 普通待办页正常显示（标记「手机独立任务」）。
-  - 手机或 Windows 删除任务统一采用软删除隐藏（触发 `focus_task_soft_delete` 自动结束活动计时），100% 保留 `timer_run`、`timer_interval` 及日/周/月统计历史，恢复后重新可见。
-  - 计时执行权与重叠区间冲突已支持人工裁决（保留电脑记录、采用本机区间、双方区间分别保留、手动自定义有效区间），并在 Windows 同步中心与 Android `SyncCenter.vue` 双向接入，保留原始区间审计记录与 CAS 版本校验。
+  - Windows `note_tasks` 支持无关联笔记任务与软删除 (`deleted_at`)，软删除由触发器结束活动计时并 100% 保留计时统计历史。
+  - 计时执行权与重叠区间冲突支持双端人工区间裁决（保留已有、采用传入、双方分别保留、自定义非重叠区间）与原始区间审计。
+  - Android 加密备份升级至 Tink Streaming AEAD v2（解压上限 4 GiB，兼容 v1 解密，26 MiB 往返与篡改拒绝已通过 `DeskTest` 9/9）。
 
-## 三、已验证项 vs 尚未验证项（如实记录）
+## 四、已验证项 vs 尚未验证项（如实记录）
 
-- **已验证（本地源码 / 单元 / 同主机局域网 TLS 联调）**：
-  - 前端构建与 18 项单元测试；移动端构建与 4 项 JS 单元测试。
-  - Windows 后端附件、批量整理、计时器测试。
-  - `sync_lab` 安全/原生桥接/0.3.1 隔离副本迁移/TLS 传输测试。
-  - Android 本地单元测试：`DeskTest` (9/9)、`VaultTest` (1/1)、`LockGateTest` (1/1)、`LanTest` (2/2 含跨实现真实 TLS 交换)。
+- **已验证（本地源码 / 单元 / 同主机 TLS 测试，截至 `d1538a1` 复核）**：
+  - `frontend` 构建与 18/18 单元测试；`mobile` 构建与 7/7 单元测试。
+  - `preview-backend`：`test_attachments` (1/1)、`test_batch_organize` (1/1)、`test_timer` (4/4)、`test_sync_runtime` (2/2)。
+  - `sync_lab`：`test_native_rows`、`test_release_migration`、`test_safety`、`test_sync_lab` 共 8/8 通过。
+  - Android `:app:testDebugUnitTest`（离线 Robolectric）：15 项通过（`ExampleUnitTest` 1、`DeskTest` 9、`LockGateTest` 1、`VaultTest` 1、`LanTest` 3；`windowsTlsRoundTrip` 需 `ZH_LAN_FIXTURE`，将在阶段四执行）。
 - **尚未验证（禁止视为已通过）**：
-  - 实体 Android 手机与 Windows 电脑跨 Wi-Fi 真实局域网联调。
-  - 真机断网重连、切后台、锁屏、进程回收、重启后的数据与计时恢复。
-  - 不同 Android 机型 UDP 组播发现、系统省电策略与 Windows 系统防火墙实机表现。
-  - Android 应用锁真机系统锁屏认证、最近任务遮罩与闹钟实机响铃。
-  - 4 GiB 级备份/附件长时间压力测试。
-
-## 四、后续路线
-
-1. **P0 收口**：完成本地解绑与远端撤销区分、安全与协议负面测试、同步中心交互与自动化验证。
-2. **P1 推进**：解决无关联笔记任务展示、软删除任务保留计时历史、计时冲突人工区间裁决与共享对象业务衔接。
-3. **测试版交付**：构建更新后的 Windows 独立同步测试软件（`ZhijiSyncLab.exe` / 候选安装器）与递增 `versionCode` 的 Android 测试 APK，使用合成资料开展真机双端局域网联调。
-4. **P2 体验优化**：统一同步中心交互、优化分类选择弹窗，保持灰绿色中文视觉一致。
+  - ZH-SYNC-003 阶段三统一同步中心界面与交互（尚未实施）。
+  - ZH-SYNC-003 阶段四自动同步协调器、CA 跨 IP 重发现与 Wi-Fi 附件策略的端到端回归测试。
+  - 实体 Android 手机与 Windows 电脑跨 Wi-Fi 真实局域网联调、断网重连、切后台、锁屏、进程回收、重启与多机型 UDP 组播/系统防火墙表现。
+  - Android 应用锁真机系统锁屏认证、最近任务遮罩、闹钟实机响铃与 4 GiB 级极限压力测试。
