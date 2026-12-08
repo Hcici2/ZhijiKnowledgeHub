@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Windows 正式版 | 已发布并稳定运行 | `main` (`ec0f3af`) / `v0.3.1` | 正式独立桌面软件，具备正式签名、GitHub 在线升级与资料迁移能力。**开发期禁止改动正式安装与真实资料。** |
 | Android 离线基础版 | 阶段完成 | `feature/android-offline-foundation` (`58c6884`) / `0.1.4-test` (`versionCode 5`) | 独立 APK（`com.zhiji.knowledgehub.test`），支持离线 SQLite 笔记、中文检索、分类标签、回收站、草稿保护、附件、历史版本、应用锁、备份恢复、任务计时与每日回顾。 |
-| 双端局域网同步（ZH-SYNC-001 / ZH-SYNC-003） | 阶段一/二已提交并复核，进入阶段三统一界面集成 | `feature/zh-sync-001` @ `d1538a1`（目标 Android `0.1.7-test` / `versionCode 8`） | 已完成 P0/P1 安全与业务能力，并在 ZH-SYNC-003 阶段一、二完成 Windows 集成同步运行服务、CA 根指纹跨 IP 自动重连、本地 SVG 二维码与 Android 自动同步协调器；正在推进统一同步中心 UI、回归测试、实机界面核验与双端候选构建。 |
+| 双端局域网同步（ZH-SYNC-001 / ZH-SYNC-003） | 阶段三 C1（Windows 同步中心界面）已完成，待推进阶段三 C2（Android 同步中心界面） | `feature/zh-sync-001`（目标 Android `0.1.7-test` / `versionCode 8`） | 已完成 P0/P1 安全与业务能力，并在 ZH-SYNC-003 完成 Windows 集成同步运行服务、CA 根指纹跨 IP 自动重连、本地 SVG 二维码、Android 自动同步协调器与 Windows 灰绿统一「设备与同步」设置中心界面；下一步推进 Android 同步中心 UI、回归测试与双端候选构建。 |
 
 ## 二、ZH-SYNC-003 阶段进展
 
@@ -16,7 +16,8 @@
 |---|---|---|---|
 | 第一阶段：Windows 集成同步运行服务与跨 IP 安全重连 | 已完成并复核 | `080b25e` | `preview-backend/sync_runtime.py` 托管在 FastAPI 生命周期内，暴露 `/api/sync/*` 接口；采用每库持久 CA 根证书 + 按私网 IP 动态签发叶子证书；`qr_local.py` 纯本地离线生成配对 SVG；`test_sync_runtime.py` 2/2 与 `sync_lab` 8/8 通过。 |
 | 第二阶段：Android 自动同步协调器、CA 重发现与 Wi-Fi 附件策略 | 已完成并复核 | `d1538a1` | `mobile/syncCoordinator.js` 实现防抖合并、单飞互斥、退避重试与草稿保护延迟刷新；`LanSync.java` 实现 2 级证书链 CA 指纹校验、UDP 发现自动重定位、仅 Wi-Fi 附件传输及 `NetworkCallback`/前台事件通知；Android 单元 15 项通过，移动端 JS 7/7 通过。 |
-| 第三阶段：Windows 与 Android 统一同步中心界面 | 待开始（当前恢复点） | — | 将完整同步中心嵌入 Windows 正式工作台（设置 → 设备与同步、同步状态提示、同步后无感刷新列表/阅读/任务，不再依赖独立同步工具），同步升级 Android `SyncCenter.vue`（二维码扫码、自动同步/重连/Wi-Fi 附件开关、冲突可视化裁决与灰绿统一视觉）。 |
+| 第三阶段 C1：Windows 同步中心界面 | 已完成并浏览器实测通过 | 本次提交（`frontend` 23/23 单测 + 隔离预览浏览器验收） | 在 Windows 设置中心「设备与同步」以独立 Vue 组件（`SyncCenter.vue`、`SyncPairingCard.vue`、`SyncConflictPanel.vue` + `sync.ts`）实现统一灰绿界面：同步状态、自动同步设置、已连接设备、最近同步时间、配对二维码及手动配对串、设备授权撤销、立即同步入口、冲突可视化对比与裁决。 |
+| 第三阶段 C2：Android 同步中心界面 | 待开始（下一步） | — | 升级 Android `mobile/SyncCenter.vue`（消费 `syncCoordinator.js` 状态、二维码扫码、自动同步/重连/Wi-Fi 附件开关、冲突裁决与灰绿统一视觉卡片）。 |
 | 第四阶段：自动同步、断网恢复、跨 IP 重发现、冲突保护与草稿安全回归 | 待开始 | — | 补齐 `syncCoordinator.js` 单元测试、Android CA 重发现与 Wi-Fi 策略单测、跨实现真实 TLS 联调（`host_exchange_test.py`）与前后端全量回归。 |
 | 第五阶段：实际运行界面截图与视觉交互检查 | 待开始 | — | 在隔离测试账号下通过浏览器验证桌面与移动端同步中心交互并留存界面检查证据。 |
 | 第六阶段：Windows 集成候选版与 Android `0.1.7-test` (`versionCode 8`) 构建 | 待开始 | — | 构建 Windows 完整集成候选程序/安装器与 Android `0.1.7-test`（`versionCode 8`）APK，核验哈希与隔离自测。 |
@@ -45,13 +46,14 @@
 
 ## 四、已验证项 vs 尚未验证项（如实记录）
 
-- **已验证（本地源码 / 单元 / 同主机 TLS 测试，截至 `d1538a1` 复核）**：
-  - `frontend` 构建与 18/18 单元测试；`mobile` 构建与 7/7 单元测试。
-  - `preview-backend`：`test_attachments` (1/1)、`test_batch_organize` (1/1)、`test_timer` (4/4)、`test_sync_runtime` (2/2)。
-  - `sync_lab`：`test_native_rows`、`test_release_migration`、`test_safety`、`test_sync_lab` 共 8/8 通过。
-  - Android `:app:testDebugUnitTest`（离线 Robolectric）：15 项通过（`ExampleUnitTest` 1、`DeskTest` 9、`LockGateTest` 1、`VaultTest` 1、`LanTest` 3；`windowsTlsRoundTrip` 需 `ZH_LAN_FIXTURE`，将在阶段四执行）。
+- **已验证（本地源码 / 单元 / 隔离浏览器与同主机 TLS 测试）**：
+  - `frontend` 构建（`vue-tsc -b && vite build`）与 **23/23** 单元测试（含新增 `tests/sync.test.mjs` 5 项）；`mobile` 构建与 7/7 单元测试（基线 `d1538a1`）。
+  - Windows 设置中心「设备与同步」隔离浏览器端到端验证（`http://127.0.0.1:18769`，隔离测试库）：同步状态、自动同步/网卡设置、立即同步检查、离线二维码与手动配对串复制、合成设备展示与授权撤销、合成笔记冲突差异对比与手动合并裁决、最近同步记录、桌面与窄屏响应布局均通过。
+  - `preview-backend`：`test_attachments` (1/1)、`test_batch_organize` (1/1)、`test_timer` (4/4)、`test_sync_runtime` (2/2)（基线 `aafea0e`）。
+  - `sync_lab`：`test_native_rows`、`test_release_migration`、`test_safety`、`test_sync_lab` 共 8/8 通过（基线 `aafea0e`）。
+  - Android `:app:testDebugUnitTest`（离线 Robolectric）：15 项通过（基线 `aafea0e`）。
 - **尚未验证（禁止视为已通过）**：
-  - ZH-SYNC-003 阶段三统一同步中心界面与交互（尚未实施）。
+  - ZH-SYNC-003 阶段三 C2：Android 端统一同步中心界面与二维码扫码交互（尚未实施）。
   - ZH-SYNC-003 阶段四自动同步协调器、CA 跨 IP 重发现与 Wi-Fi 附件策略的端到端回归测试。
   - 实体 Android 手机与 Windows 电脑跨 Wi-Fi 真实局域网联调、断网重连、切后台、锁屏、进程回收、重启与多机型 UDP 组播/系统防火墙表现。
   - Android 应用锁真机系统锁屏认证、最近任务遮罩、闹钟实机响铃与 4 GiB 级极限压力测试。

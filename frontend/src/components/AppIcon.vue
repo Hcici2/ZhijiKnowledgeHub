@@ -26,7 +26,11 @@ const paths: Record<string, string> = {
   heading: 'M4 5v14 M13 5v14 M4 12h9 M17 11l2-2v10 M17 19h4',
   subheading: 'M4 5v14 M13 5v14 M4 12h9 M17 11a2 2 0 0 1 4 0c0 3-4 4-4 8h4',
   list: 'M8 5h13 M8 12h13 M8 19h13 M3 5h.01 M3 12h.01 M3 19h.01',
-  download: 'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5'
+  download: 'M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5',
+  sync: 'M21 12a9 9 0 0 1-15.4 6.4 M3 12a9 9 0 0 1 15.4-6.4 M18 3v4h-4 M6 21v-4h4',
+  qrcode: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h2v2h-2z M18 14h2v6h-6v-2 M14 18h2',
+  device: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M12 18h.01',
+  alert: 'M12 3l9 16H3z M12 9v4 M12 16h.01'
 }
 </script>
 <template>

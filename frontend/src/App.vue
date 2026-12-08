@@ -3,6 +3,7 @@
 import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
 import TimerStats from "./components/TimerStats.vue"
+import SyncCenter from "./components/SyncCenter.vue"
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { siteDomain, taskSection, taskSections } from './modulePresentation'
@@ -128,9 +129,15 @@ const authState = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('load
 const password = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
+const syncIntegratedAvailable = ref(false)
 const syncLabAvailable = ref(false)
+const syncAvailable = computed(() => syncIntegratedAvailable.value || syncLabAvailable.value)
 async function openLabSync(){await fetch('/api/sync-lab/open',{method:'POST'})}
-const settingsGroups = computed(()=>['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全','关于知己',...(syncLabAvailable.value?['设备与同步']:[])])
+function handleSyncDataChanged() {
+  timerRevision.value++
+  void Promise.all([loadSettingsOverview(), loadCategories()])
+}
+const settingsGroups = computed(()=>['数据概览','显示与阅读','知识分类','导入与导出','附件存储','本地备份','回收站策略','账户与安全',...(syncAvailable.value?['设备与同步']:[]),'关于知己'])
 const settingsGroup = ref('数据概览')
 const changingPassword = ref(false)
 const authBusy = ref(false)
@@ -3382,7 +3389,10 @@ async function changeTask(task: NoteTask, remove = false) {
 const nativeHost = typeof window === 'undefined' ? undefined : (window as Window & {chrome?:{webview?:{postMessage:(s:string)=>void}}}).chrome?.webview
 const desktopVersion = ref('')
 onMounted(() => {
-  fetch('/api/health').then(r=>r.json()).then(r=>{syncLabAvailable.value=r.sync_lab===true}).catch(()=>{})
+  fetch('/api/health').then(r=>r.json()).then(r=>{
+    syncIntegratedAvailable.value=r.sync_integrated===true
+    syncLabAvailable.value=r.sync_lab===true
+  }).catch(()=>{})
   if(nativeHost){
     Object.assign(window, {
       zhijiDesktopDirty: () => hasUnsavedDrafts() || captureBusy.value || isSavingEdit.value || attachmentUploadBusy.value || templateEditing.value || editingTaskId.value !== null,
@@ -3523,7 +3533,16 @@ onUnmounted(() => {
           </nav><div class="settings-panel">
 
 
-          <section v-if="settingsGroup === '设备与同步'" class="settings-section"><h2>设备与同步</h2><p>在本机同步中心配对手机、核对冲突和撤销授权。</p><button @click="openLabSync">打开同步中心</button></section>
+          <SyncCenter
+            v-if="syncAvailable"
+            v-show="settingsGroup === '设备与同步'"
+            :request="recordsRequest"
+            :active="activeView === 'settings' && settingsGroup === '设备与同步'"
+            :integrated="syncIntegratedAvailable"
+            :sync-lab-available="syncLabAvailable"
+            @data-changed="handleSyncDataChanged"
+            @open-legacy="openLabSync"
+          />
           <section v-if="settingsGroup === '关于知己'" class="settings-section">
             <h2>关于知己</h2><p>知己 {{ desktopVersion }} · 本地知识工作台</p>
             <template v-if="nativeHost"><button type="button" @click="nativeHost.postMessage('updates')">软件更新</button>
