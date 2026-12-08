@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Windows 正式版 | 已发布并稳定运行 | `main` (`ec0f3af`) / `v0.3.1` | 正式独立桌面软件，具备正式签名、GitHub 在线升级与资料迁移能力。**开发期禁止改动正式安装与真实资料。** |
 | Android 离线基础版 | 阶段完成 | `feature/android-offline-foundation` (`58c6884`) / `0.1.4-test` (`versionCode 5`) | 独立 APK（`com.zhiji.knowledgehub.test`），支持离线 SQLite 笔记、中文检索、分类标签、回收站、草稿保护、附件、历史版本、应用锁、备份恢复、任务计时与每日回顾。 |
-| 双端局域网同步（ZH-SYNC-001） | 开发与验收准备中 | `feature/zh-sync-001`（基线 `4157b41`） / Android `0.1.5-test` (`versionCode 6`) | 已完成 Windows 独立同步候选工程 (`sync_lab/`) 与 Android 同步通道核心实现，进入 P0 可靠性加固、P1 业务补齐与真机联调阶段。 |
+| 双端局域网同步（ZH-SYNC-001） | P0/P1 源码与主机联调通过，待真机跨网验收 | `feature/zh-sync-001` / Android `0.1.6-test` (`versionCode 7`) | 已完成 P0 安全/解绑/协议加固与 P1 无关联笔记任务、软删除保留计时历史、计时人工区间裁决及共享对象接入；已构建独立双端测试候选包，待真机跨 Wi-Fi 实测。 |
 
 ## 二、ZH-SYNC-001 阶段完成度
 

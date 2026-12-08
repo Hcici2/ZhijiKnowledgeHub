@@ -7,9 +7,14 @@
 
 - **当前开发分支**：`feature/zh-sync-001`（基于 `feature/android-offline-foundation` @ `58c6884`）
 - **远端跟踪分支**：`origin/feature/zh-sync-001`
-- **已推送的基线提交**：`4157b41c0439e4578a31cbed2dabaf516eccb11a`（完整原样保存 Codex 此前暂存的 35 个文件、`+1862 / -28` 行）
+- **已推送的阶段提交**：
+  - `4157b41`：完整原样保存 Codex 此前暂存的 35 个文件（`+1862 / -28` 行）
+  - `d46266a`：建立统一 AI 交接文档体系与精确 `.gitignore`
+  - `d62615f`：P0 安全、本地/远端解绑区分、协议校验与负面测试
+  - `6f12fcf`：P1 无关联笔记任务、任务软删除保留计时历史、计时人工区间裁决、手机端共享对象接入
+  - 本次提交：递增 Android 测试版本至 `0.1.6-test`（`versionCode 7`），更新 `sync_lab/README.md` 与双端测试包校验记录
 - **正式主干参考**：`origin/main` 保持在 `ec0f3af`（v0.3.1），**未做任何改动**
-- **本地工作区**：当前正在提交统一 AI 交接文档与精确 `.gitignore` 规则，无遗失代码。
+- **本地工作区**：干净，隔离测试构建产物位于被 `.gitignore` 忽略的 `release/sync-lab-0.1.6/` 目录。
 
 ## 二、本轮已完成工作
 
@@ -18,11 +23,18 @@
 3. **完成 P0 安全与同步可靠性加固并全部通过验证**：
    - `LanSync.java` / `SyncCenter.vue` / `syncState.js`：明确区分「撤销两端配对 (`forget`)」与「电脑离线或已撤销授权时仅解除本机配对 (`forgetLocal`)」；增强 HTTP 403/400 提示、私有 IPv4 校验与 `/pair` 协议版本校验。
    - `sync_lab/service.py`：为 `/pair` 与 `/conflicts` 补齐协议版本 `1` 强制校验及空配对码拒绝。
-4. **完成 P1 双端核心业务能力并全部通过验证**：
+4. **完成 P1 双端核心业务能力并全部通过验证（提交 `6f12fcf`）**：
    - `preview-backend/main.py`、`preview-backend/timer.py`、`frontend/src/App.vue`、`sync_lab/native_rows.py`：支持无关联笔记的手机任务在 Windows 普通待办页正常显示（`手机独立任务`）；任务删除改为软删除 (`deleted_at`)，由 `focus_task_soft_delete` 触发器停止活动计时并完整保留 `timer_run`/`timer_interval` 及统计历史，支持恢复。
    - `sync_lab/conflicts.py`、`sync_lab/objects.py`、`sync_lab/windows_lab.py`、`mobile/SyncCenter.vue`：实现计时执行权/重叠区间冲突人工裁决（`keep_current` / `accept_incoming` / `keep_both` / `custom_intervals`，含 CAS 版本校验、非重叠校验与原始区间审计留存）。
-   - `LanObjects.java`、`KnowledgeStore.java`、`mobile/App.vue`、`mobile/Writer.vue`：将同步分类、模板和保存筛选接入手机端实际业务页面（分类筛选/选择器、套用模板、快捷筛选）。
-   - 验证结果：前端构建 + 18/18 单测、移动端构建 + 7/7 单测、`preview-backend`（`test_attachments` / `test_batch_organize` / `test_timer` 含软删除触发器）、`sync_lab` 8/8 测试、Android `LanTest` 4/4 + 跨端真实 TLS 联调全部通过。
+   - `LanObjects.java`、`KnowledgeStore.java`、`mobile/App.vue`、`mobile/Writer.vue`：将同步分类、模板和保存筛选接入手机端实际业务页面。
+5. **构建并校验双端可联调测试候选包（版本 `0.1.6-test` / `versionCode 7`）**：
+   - `mobile/android/app/build.gradle` 递增默认 `versionCode` 至 `7`（`0.1.6-test`），执行 `npm run sync` + Gradle `:app:assembleDebug`，复用既有调试签名。
+   - 构建 Windows 独立同步测试候选程序 `ZhijiSyncLab.exe` 与候选安装器 `ZhijiSyncLab-Setup.exe`，执行 `ZhijiSyncLab-Setup.exe --verify` 返回 `0`。
+   - 隔离工作台启动自测通过：`/` 返回前端页面，`/api/health` 返回 `desktop_ready=True, sync_lab=True`，`/api/auth/status` 返回 `needs_setup=True, authenticated=False`。
+   - **构建产物 SHA-256（位于未纳入 Git 的本地 `release/sync-lab-0.1.6/`）**：
+     - `ZhijiSyncLab.exe`（23,338,496 字节）：`C513970182F276F84BEA0DAAF250AF2BD77DF8C3A485B1604153F65FBFA1AFDC`
+     - `ZhijiSyncLab-Setup.exe`（23,360,000 字节）：`E3F3DD71C669FF125301ED746854772DCB14F6F0B0EC6DEFB8AB9C83E4634ACA`
+     - `zhiji-android-0.1.6-test-vc7.apk`（5,582,809 字节，包名 `com.zhiji.knowledgehub.test`，`0.1.6-test` / `versionCode 7`）：`67F62B02380F7BDD6B357F3E3FF3C2BE18D57DCB753C718B591BCF0B036AB5D3`
 
 ## 三、可复用开发环境与构建/测试方法
 
@@ -66,9 +78,10 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 
 ## 五、剩余任务与下一步最小操作
 
-- **立即执行（P1）**：
-  1. 支持 Windows 正常显示手机创建的无关联笔记任务。
-  2. 支持手机删除任务后 Windows 待办页软隐藏且保留计时历史（不触发级联销毁 `timer_run` / `timer_interval`）。
-  3. 完善计时执行权冲突的人工区间裁决与共享对象（分类/标签/模板）业务页面衔接。
-- **测试版交付**：
-  - 递增 `mobile/android/app/build.gradle` 的 `versionCode`（至 `7` / `0.1.6-test`），重新构建 Windows 独立同步候选程序与 Android 调试 APK，记录 SHA-256 哈希、提交号与完整双端联调手册。
+- **当前等待用户使用合成资料开展真机双端联调验收**：
+  1. 在隔离测试环境运行 `ZhijiSyncLab.exe`（或 `ZhijiSyncLab-Setup.exe`），在手机覆盖安装 `zhiji-android-0.1.6-test-vc7.apk`（安装前建议先导出旧测试版备份）。
+  2. 按真机清单完成配对、双向同步、断网重连、冲突比较/合并、计时冲突裁决与离线本地解绑实测，并记录实体机反馈。
+- **P2（非阻塞体验优化）**：
+  1. 统一双端同步中心视觉样式与交互细节（延续灰绿色中文规范）。
+  2. 优化移动端分类选择弹窗体验。
+  3. 补充历史附件引用全链路与大容量 4 GiB 压力验证。
