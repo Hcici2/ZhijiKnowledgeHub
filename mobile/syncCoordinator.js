@@ -1,8 +1,8 @@
 /**
  * Auto-sync coordinator: debounce, coalescing, single-flight mutex,
- * exponential backoff, draft safety, and live refresh hooks.
+ * exponential backoff, draft safety, live refresh hooks, and subscribable state snapshots.
  */
-import { classifySyncError } from './syncState.js'
+import { classifySyncError, deriveSyncSnapshot } from './syncState.js'
 
 export const BACKOFF_STEPS_MS = [5000, 15000, 30000, 60000, 120000]
 
@@ -12,13 +12,15 @@ export function createSyncCoordinator({
   hasActiveDraft = () => false,
   isHidden = () => false,
   onStatus = () => {},
+  onSnapshot = () => {},
   onSynced = () => {},
   onError = () => {},
   debounceMs = 1200,
   pollMs = 30000,
   backoffSteps = BACKOFF_STEPS_MS,
   setTimer = (fn, ms) => setTimeout(fn, ms),
-  clearTimer = id => clearTimeout(id)
+  clearTimer = id => clearTimeout(id),
+  now = () => Date.now()
 }) {
   let inFlight = false
   let queued = false
@@ -31,10 +33,49 @@ export function createSyncCoordinator({
   let stopped = false
   let haltedByFatal = false
   let deferredReload = false
+  let lastRawStatus = null
+  let lastError = null
+  let retryDelayMs = null
+  let nextRetryAt = null
+  const listeners = new Set()
+
+  function buildSnapshot() {
+    return deriveSyncSnapshot(lastRawStatus, {
+      inFlight,
+      queued,
+      failCount,
+      haltedByFatal,
+      deferredReload,
+      retryPending: retryTimer != null,
+      retryDelayMs,
+      nextRetryAt,
+      lastError
+    })
+  }
+
+  let currentSnapshot = buildSnapshot()
+
+  function emitSnapshot() {
+    currentSnapshot = buildSnapshot()
+    try { onSnapshot(currentSnapshot) } catch {}
+    for (const listener of Array.from(listeners)) {
+      try { listener(currentSnapshot) } catch {}
+    }
+    return currentSnapshot
+  }
+
+  function clearRetryTimer() {
+    if (retryTimer != null) {
+      clearTimer(retryTimer)
+      retryTimer = null
+    }
+    retryDelayMs = null
+    nextRetryAt = null
+  }
 
   function clearTimers() {
     if (debounceTimer != null) { clearTimer(debounceTimer); debounceTimer = null }
-    if (retryTimer != null) { clearTimer(retryTimer); retryTimer = null }
+    clearRetryTimer()
     if (pollTimer != null) { clearTimer(pollTimer); pollTimer = null }
   }
 
@@ -50,26 +91,83 @@ export function createSyncCoordinator({
   }
 
   function scheduleRetry() {
-    if (stopped || haltedByFatal || isHidden()) return
-    if (retryTimer != null) { clearTimer(retryTimer); retryTimer = null }
-    const delay = backoffSteps[Math.min(failCount - 1, backoffSteps.length - 1)]
+    if (stopped || haltedByFatal || isHidden()) {
+      clearRetryTimer()
+      return
+    }
+    clearRetryTimer()
+    const delay = backoffSteps[Math.min(Math.max(0, failCount - 1), backoffSteps.length - 1)]
+    retryDelayMs = delay
+    nextRetryAt = now() + delay
     retryTimer = setTimer(() => {
       retryTimer = null
+      retryDelayMs = null
+      nextRetryAt = null
       if (!stopped && !haltedByFatal && !isHidden()) {
         trigger({ reason: 'retry', manual: false })
+      } else {
+        emitSnapshot()
       }
     }, delay)
+  }
+
+  function applyStatus(status, { clearError = false } = {}) {
+    const wasPaired = Boolean(String(lastRawStatus?.peer || '').trim())
+    const nowPaired = Boolean(String(status?.peer || '').trim()) && status?.state !== 'unpaired'
+    lastRawStatus = status && typeof status === 'object' ? status : null
+    if (!nowPaired) {
+      clearTimers()
+      failCount = 0
+      haltedByFatal = false
+      lastError = null
+      deferredReload = false
+    } else if ((!wasPaired && nowPaired) || clearError) {
+      clearRetryTimer()
+      failCount = 0
+      haltedByFatal = false
+      lastError = null
+    }
+    onStatus(lastRawStatus)
+    return emitSnapshot()
+  }
+
+  async function refreshStatus() {
+    if (stopped) return currentSnapshot
+    try {
+      const st = await readStatus()
+      if (stopped) return currentSnapshot
+      return applyStatus(st)
+    } catch (err) {
+      if (stopped) return currentSnapshot
+      const info = classifySyncError(err)
+      lastError = info
+      if (info.fatal) {
+        haltedByFatal = true
+        clearRetryTimer()
+        if (pollTimer != null) { clearTimer(pollTimer); pollTimer = null }
+      }
+      onError(info, 'status', false)
+      return emitSnapshot()
+    }
   }
 
   async function execute(reason, manual) {
     if (stopped) return null
     if (!manual && haltedByFatal) return null
     inFlight = true
+    clearRetryTimer()
+    if (manual) lastError = null
+    emitSnapshot()
     try {
       const pre = await readStatus()
+      lastRawStatus = pre
       onStatus(pre)
-      if (!pre?.peer) {
+      if (!pre?.peer || pre?.state === 'unpaired') {
+        clearTimers()
         failCount = 0
+        haltedByFatal = false
+        lastError = null
+        deferredReload = false
         return pre
       }
       if (!manual && !pre.auto) {
@@ -78,6 +176,9 @@ export function createSyncCoordinator({
       const next = await runExchange(reason)
       failCount = 0
       haltedByFatal = false
+      lastError = null
+      clearRetryTimer()
+      lastRawStatus = next
       onStatus(next)
       if (hasActiveDraft()) {
         deferredReload = true
@@ -89,9 +190,12 @@ export function createSyncCoordinator({
       return next
     } catch (err) {
       const info = classifySyncError(err)
+      lastError = info
       onError(info, reason, manual)
-      if (info.revoked || info.message.includes('协议')) {
+      if (info.fatal || info.revoked || info.message.includes('协议')) {
         haltedByFatal = true
+        clearRetryTimer()
+        if (pollTimer != null) { clearTimer(pollTimer); pollTimer = null }
       } else if (!manual || !haltedByFatal) {
         failCount += 1
         scheduleRetry()
@@ -106,7 +210,10 @@ export function createSyncCoordinator({
         queued = false
         queuedManual = false
         queuedReason = 'auto'
+        emitSnapshot()
         void execute(nextReason, nextManual)
+      } else {
+        emitSnapshot()
       }
     }
   }
@@ -115,11 +222,12 @@ export function createSyncCoordinator({
     if (stopped) return Promise.resolve(null)
     if (manual) haltedByFatal = false
     if (debounceTimer != null) { clearTimer(debounceTimer); debounceTimer = null }
-    if (retryTimer != null) { clearTimer(retryTimer); retryTimer = null }
+    clearRetryTimer()
     if (inFlight) {
       queued = true
       queuedManual = queuedManual || manual
       queuedReason = manual ? 'manual' : reason
+      emitSnapshot()
       return Promise.resolve(null)
     }
     return execute(reason, manual)
@@ -136,16 +244,16 @@ export function createSyncCoordinator({
   }
 
   function notifyNetworkAvailable() {
-    if (stopped) return
+    if (stopped || haltedByFatal) return
     failCount = 0
-    if (retryTimer != null) { clearTimer(retryTimer); retryTimer = null }
+    clearRetryTimer()
     trigger({ reason: 'network', manual: false })
   }
 
   function notifyForeground() {
-    if (stopped) return
+    if (stopped || haltedByFatal) return
     failCount = 0
-    if (retryTimer != null) { clearTimer(retryTimer); retryTimer = null }
+    clearRetryTimer()
     trigger({ reason: 'foreground', manual: false })
   }
 
@@ -153,18 +261,34 @@ export function createSyncCoordinator({
     if (deferredReload && !hasActiveDraft()) {
       deferredReload = false
       const st = await readStatus()
+      lastRawStatus = st
+      onStatus(st)
+      emitSnapshot()
       await onSynced(st, 'draft_closed')
     }
   }
 
   function resetBackoff() {
+    clearRetryTimer()
     failCount = 0
     haltedByFatal = false
+    lastError = null
+    emitSnapshot()
+  }
+
+  function subscribe(listener, { immediate = true } = {}) {
+    if (typeof listener !== 'function') return () => {}
+    listeners.add(listener)
+    if (immediate) {
+      try { listener(currentSnapshot) } catch {}
+    }
+    return () => { listeners.delete(listener) }
   }
 
   function destroy() {
     stopped = true
     clearTimers()
+    listeners.clear()
   }
 
   return {
@@ -174,7 +298,21 @@ export function createSyncCoordinator({
     notifyForeground,
     notifyDraftClosed,
     resetBackoff,
+    refreshStatus,
+    applyStatus,
+    subscribe,
+    getSnapshot: () => currentSnapshot,
     destroy,
-    getState: () => ({ inFlight, queued, failCount, haltedByFatal, deferredReload })
+    getState: () => ({
+      inFlight,
+      queued,
+      failCount,
+      haltedByFatal,
+      deferredReload,
+      phase: currentSnapshot.phase,
+      retryPending: retryTimer != null,
+      retryDelayMs,
+      nextRetryAt
+    })
   }
 }
