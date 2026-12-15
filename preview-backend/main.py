@@ -331,6 +331,23 @@ def init_db():
             """)
 
             migrate_timer(conn)
+            if "revision" not in {row[1] for row in conn.execute("PRAGMA table_info(records)")}:
+                conn.execute("ALTER TABLE records ADD COLUMN revision TEXT")
+                conn.execute("UPDATE records SET revision=lower(hex(randomblob(16)))")
+            conn.execute("CREATE TABLE IF NOT EXISTS review_revisions(day TEXT PRIMARY KEY, revision TEXT NOT NULL)")
+            conn.execute("INSERT OR IGNORE INTO review_revisions SELECT day,lower(hex(randomblob(16))) FROM daily_reviews")
+            conn.execute("CREATE TABLE IF NOT EXISTS review_history(day TEXT,content TEXT,revision TEXT,PRIMARY KEY(day,revision))")
+            for event in ("INSERT","UPDATE"):
+                conn.execute(f"""CREATE TRIGGER IF NOT EXISTS revision_records_{event} AFTER {event} ON records
+                    WHEN new.revision IS NULL {"OR new.revision IS old.revision" if event=="UPDATE" else ""}
+                    BEGIN UPDATE records SET revision=lower(hex(randomblob(16))) WHERE id=new.id; END""")
+                conn.execute(f"""CREATE TRIGGER IF NOT EXISTS revision_reviews_{event} AFTER {event} ON daily_reviews
+                    BEGIN INSERT INTO review_revisions VALUES(new.day,lower(hex(randomblob(16))))
+                    ON CONFLICT(day) DO UPDATE SET revision=excluded.revision; END""")
+            for event in ("DELETE","UPDATE"):
+                conn.execute(f"""CREATE TRIGGER IF NOT EXISTS preserve_reviews_{event} BEFORE {event} ON daily_reviews
+                    BEGIN INSERT OR IGNORE INTO review_history SELECT old.day,old.content,revision FROM review_revisions WHERE day=old.day;
+                    {"DELETE FROM review_revisions WHERE day=old.day;" if event=="DELETE" else ""} END""")
             record_schema_migration(conn)
 
         if added_columns:
@@ -371,6 +388,7 @@ class RecordUpdate(BaseModel):
     tags: list[str] | None = None
     attachment_ids: list[str] = Field(default_factory=list, max_length=50)
     expected_updated_at: str | None = None
+    expected_revision: str | None = None
 
 
 # ==============================
@@ -533,6 +551,7 @@ def update_record(record_id: int, record: RecordUpdate):
 
     updates = record.model_dump(exclude_unset=True)
     check_version = "expected_updated_at" in record.model_fields_set
+    expected_revision = updates.pop("expected_revision", None)
     expected_updated_at = updates.pop("expected_updated_at", None)
     attachment_ids = updates.pop('attachment_ids', [])
     if updates.get("note_date") is not None:
@@ -603,6 +622,8 @@ def update_record(record_id: int, record: RecordUpdate):
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         previous = active_record(conn, record_id)
+        if "expected_revision" in record.model_fields_set and previous["revision"] != expected_revision:
+            raise HTTPException(409, "笔记已更新，请重新比较后再保存。")
         if check_version:
             current_updated = previous["updated_at"] or previous["created_at"] or ""
             if current_updated != (expected_updated_at or ""):
@@ -1006,14 +1027,15 @@ def move_notes_to_date(batch: NoteDateMove):
 class DailyReview(BaseModel):
     content: str = Field(max_length=10000)
     expected_updated_at: str | None = None
+    expected_revision: str | None = None
 
 
 @app.get("/api/daily-reviews/{day}", dependencies=[Depends(require_session)])
 def get_daily_review(day: date):
     key = day.isoformat()
     with get_db() as conn:
-        row = conn.execute("SELECT content, updated_at FROM daily_reviews WHERE day = ?", (key,)).fetchone()
-    return {"day": key, "content": row["content"] if row else "", "updated_at": row["updated_at"] if row else None}
+        row = conn.execute("SELECT content, updated_at,revision FROM daily_reviews LEFT JOIN review_revisions USING(day) WHERE day = ?", (key,)).fetchone()
+    return {"day": key, "revision":row["revision"] if row else None, "content": row["content"] if row else "", "updated_at": row["updated_at"] if row else None}
 
 
 @app.put("/api/daily-reviews/{day}", dependencies=[Depends(require_session)])
@@ -1024,6 +1046,10 @@ def save_daily_review(day: date, review: DailyReview):
     updated_at = datetime.now().astimezone().isoformat(timespec="seconds") if content else None
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if "expected_revision" in review.model_fields_set:
+            base=conn.execute("SELECT revision FROM review_revisions WHERE day=?",(key,)).fetchone()
+            if (base[0] if base else None)!=review.expected_revision:
+                raise HTTPException(409,"回顾已变化，请重新核对。")
         if check_version:
             existing = conn.execute("SELECT updated_at FROM daily_reviews WHERE day = ?", (key,)).fetchone()
             current_updated = existing["updated_at"] if existing else None
@@ -1039,7 +1065,8 @@ def save_daily_review(day: date, review: DailyReview):
             """, (key, content, updated_at))
         else:
             conn.execute("DELETE FROM daily_reviews WHERE day = ?", (key,))
-    return {"day": key, "content": content, "updated_at": updated_at}
+        saved=conn.execute("SELECT revision FROM review_revisions WHERE day=?",(key,)).fetchone()
+    return {"day": key, "content": content, "updated_at": updated_at, "revision":saved[0] if saved else None}
 
 
 @app.post("/api/records/classify", dependencies=[Depends(require_session)])

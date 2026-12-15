@@ -28,6 +28,7 @@ interface ApiRecord {
   content: string
   category: string
   created_at: string
+  revision?: string
   updated_at?: string | null
   title?: string
   summary?: string
@@ -855,7 +856,7 @@ function formatRecord(item: ApiRecord): KnowledgeRecord {
     deletedAt: item.deleted_at ?? null,
     noteDate: item.note_date ?? null,
     createdDay: item.created_at.slice(0, 10),
-    updatedAt: item.updated_at || item.created_at || '',
+    updatedAt: item.revision || item.updated_at || item.created_at || '',
     category: item.category,
     time: formatTime(item.created_at)
   }
@@ -1176,10 +1177,10 @@ async function loadDailyReview(day: string, silent = false) {
   try {
     const response = await recordsRequest('/api/daily-reviews/' + day)
     if (!response.ok) throw new Error()
-    const result = await response.json() as { content: string, updated_at?: string | null }
+    const result = await response.json() as { content: string, revision?: string, updated_at?: string | null }
     if (typeof result.content !== 'string') throw new Error()
     if (request !== latestReviewRequest || authState.value !== 'ready') return
-    const serverUpdatedAt = result.updated_at ?? null
+    const serverUpdatedAt = result.revision ?? result.updated_at ?? null
     const draft = dailyReviewDrafts.value[day]
     const hasDirtyDraft = draft !== undefined && draft.trim() !== (dailyReviewSaved.value[day] ?? '')
     if (!hasDirtyDraft) {
@@ -1203,9 +1204,9 @@ async function peekRemoteReview(day: string, fromSave = false) {
   try {
     const response = await recordsRequest('/api/daily-reviews/' + day)
     if (!response.ok || authState.value !== 'ready') return
-    const result = await response.json() as { content: string, updated_at?: string | null }
+    const result = await response.json() as { content: string, revision?: string, updated_at?: string | null }
     if (typeof result.content !== 'string') return
-    const serverUpdatedAt = result.updated_at ?? null
+    const serverUpdatedAt = result.revision ?? result.updated_at ?? null
     const baseUpdatedAt = dailyReviewUpdatedAt.value[day] ?? null
     if (fromSave || serverUpdatedAt !== baseUpdatedAt) {
       reviewRemoteConflict.value = {
@@ -1241,16 +1242,15 @@ async function saveReviewForDay(forceOverwrite = false) {
   dailyReviewError.value = ''
   dailyReviewStatus.value = ''
   try {
-    const payload: { content: string, expected_updated_at?: string | null } = { content }
-    if (!forceOverwrite) {
-      payload.expected_updated_at = dailyReviewUpdatedAt.value[day] ?? null
-    }
+    const conflict = reviewRemoteConflict.value
+    if (forceOverwrite && conflict?.day !== day) return
+    const payload = {content, expected_revision: forceOverwrite ? conflict?.updatedAt ?? null : dailyReviewUpdatedAt.value[day] ?? null}
     const response = await recordsRequest('/api/daily-reviews/' + day, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     })
-    let result: { content?: string, updated_at?: string | null, detail?: string } = {}
+    let result: { content?: string, revision?: string, updated_at?: string | null, detail?: string } = {}
     try { result = await response.json() } catch { result = {} }
     if (response.status === 409) {
       dailyReviewError.value = result.detail || '该日回顾已在其他设备更新，当前草稿已保留，请先查看最新版本。'
@@ -1261,7 +1261,7 @@ async function saveReviewForDay(forceOverwrite = false) {
     if (authState.value === 'ready') {
       dailyReviewSaved.value[day] = content
       dailyReviewDrafts.value[day] = content
-      dailyReviewUpdatedAt.value[day] = result.updated_at ?? null
+      dailyReviewUpdatedAt.value[day] = result.revision ?? result.updated_at ?? null
       reviewRemoteConflict.value = null
       syncDeferredNotice.value = ''
       storeReviewDraft(day, content)
@@ -2246,7 +2246,7 @@ async function peekRemoteRecord(recordId: number, fromSave = false) {
     if (!response.ok) return
     const data = await response.json() as { record: ApiRecord }
     if (editingId.value !== recordId) return
-    const serverUpdatedAt = data.record.updated_at || data.record.created_at || ''
+    const serverUpdatedAt = data.record.revision || data.record.updated_at || data.record.created_at || ''
     if (data.record.deleted_at) {
       editRemoteConflict.value = { kind: 'deleted', fromSave: fromSave || editRemoteConflict.value?.fromSave }
       return
@@ -2310,9 +2310,9 @@ async function saveEdit(recordId: number, forceOverwrite = false) {
       tags: editTags.value,
       ...(editAttachmentQueue.value[recordId]?.length ? { attachment_ids: editAttachmentQueue.value[recordId]!.map(file => file.id) } : {})
     }
-    if (!forceOverwrite && editBaseUpdatedAt.value) {
-      body.expected_updated_at = editBaseUpdatedAt.value
-    }
+    const revision = forceOverwrite ? editRemoteConflict.value?.updatedAt : editBaseUpdatedAt.value
+    if (!revision) { await peekRemoteRecord(recordId,true); return }
+    body.expected_revision = revision
     const response = await recordsRequest(
       `/api/records/${recordId}`,
       {
@@ -3632,7 +3632,7 @@ async function applySilentSyncRefresh() {
   if (detailOpen.value && linkedRecord.value && editingId.value === null) {
     jobs.push(loadLinkRecord(linkedRecord.value.id, true, true))
   }
-  await Promise.allSettled(jobs)
+  await Promise.all(jobs)
   syncDeferredNotice.value = ''
   if (typeof window !== 'undefined' && prevWindowScrollY > 0) {
     await nextTick()

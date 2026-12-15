@@ -72,7 +72,10 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
     try {
       await options.onRemoteChangeSafe(version, status)
     } catch (error) {
-      if (gen === sessionGen) options.onError?.(error)
+      if (gen === sessionGen) {
+        deferredVersion = Math.max(version, deferredVersion ?? 0)
+        options.onError?.(error)
+      }
     } finally {
       if (gen === sessionGen) {
         refreshInFlight = false
@@ -124,7 +127,11 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
       return
     }
 
+    if (deferredVersion !== null && !refreshInFlight && !options.isDraftProtected() && status.data_version === lastDataVersion) {
+      void flushDeferredRefresh()
+    }
     if (status.data_version > lastDataVersion) {
+      deferredVersion = null
       lastDataVersion = status.data_version
       handleDataVersionChange(status.data_version, status, gen)
     }
