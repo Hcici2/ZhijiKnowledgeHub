@@ -111,7 +111,18 @@ public class LanTest {
                 fail("expected wrong code rejection");
             }catch(IOException expected){assertTrue(expected.getMessage().contains("403"));}
             JSONObject pair=new JSONObject().put("op","pair").put("invite",invite);
-            LanSync.action(ctx,db,pair);
+            JSONObject connected=LanSync.action(ctx,db,pair);
+            assertEquals("0",connected.getString("last"));
+            android.content.SharedPreferences prefs=ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE);
+            String originalLibrary=LanSync.get(db,"library","");
+            assertTrue(prefs.edit().putInt("port",0).commit());
+            LanSync.set(db,"library","another-library");
+            assertFalse(LanSync.verifyAndRelocate(db,prefs,parts[1],Integer.parseInt(parts[2])));
+            assertEquals(0,prefs.getInt("port",-1));
+            LanSync.set(db,"library",originalLibrary);
+            assertTrue(LanSync.verifyAndRelocate(db,prefs,parts[1],Integer.parseInt(parts[2])));
+            assertEquals(Integer.parseInt(parts[2]),prefs.getInt("port",-1));
+            assertEquals("0",LanSync.get(db,"last","0"));
             String id=UUID.randomUUID().toString();JSONObject n=note(id,"手机离线写入");
             byte[] media=new byte[153001];new Random(14).nextBytes(media);
             String hash=Vault.ingest(db,new ByteArrayInputStream(media));
