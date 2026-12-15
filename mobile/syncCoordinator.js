@@ -23,6 +23,14 @@ export function createSyncCoordinator({
   now = () => Date.now()
 }) {
   let inFlight = false
+  let epoch = 0
+  let waiters = []
+  function invalidate() {
+    epoch++
+    clearTimers()
+    queued = queuedManual = false
+    for (const waiter of waiters.splice(0)) waiter.resolve(null)
+  }
   let queued = false
   let queuedManual = false
   let queuedReason = 'auto'
@@ -114,6 +122,7 @@ export function createSyncCoordinator({
   function applyStatus(status, { clearError = false } = {}) {
     const wasPaired = Boolean(String(lastRawStatus?.peer || '').trim())
     const nowPaired = Boolean(String(status?.peer || '').trim()) && status?.state !== 'unpaired'
+    if (!nowPaired || (wasPaired && lastRawStatus.peer !== status?.peer)) invalidate()
     lastRawStatus = status && typeof status === 'object' ? status : null
     if (!nowPaired) {
       clearTimers()
@@ -134,7 +143,9 @@ export function createSyncCoordinator({
   async function refreshStatus() {
     if (stopped) return currentSnapshot
     try {
+      const token = epoch
       const st = await readStatus()
+      if (token !== epoch || stopped) return currentSnapshot
       if (stopped) return currentSnapshot
       return applyStatus(st)
     } catch (err) {
@@ -154,12 +165,14 @@ export function createSyncCoordinator({
   async function execute(reason, manual) {
     if (stopped) return null
     if (!manual && haltedByFatal) return null
+    const token = epoch
     inFlight = true
     clearRetryTimer()
     if (manual) lastError = null
     emitSnapshot()
     try {
       const pre = await readStatus()
+      if (token !== epoch || stopped) return null
       lastRawStatus = pre
       onStatus(pre)
       if (!pre?.peer || pre?.state === 'unpaired') {
@@ -174,6 +187,7 @@ export function createSyncCoordinator({
         return pre
       }
       const next = await runExchange(reason)
+      if (token !== epoch || stopped) return null
       failCount = 0
       haltedByFatal = false
       lastError = null
@@ -190,6 +204,7 @@ export function createSyncCoordinator({
       return next
     } catch (err) {
       const info = classifySyncError(err)
+      if (token !== epoch || stopped) return null
       lastError = info
       onError(info, reason, manual)
       if (info.fatal || info.revoked || info.message.includes('协议')) {
@@ -211,7 +226,11 @@ export function createSyncCoordinator({
         queuedManual = false
         queuedReason = 'auto'
         emitSnapshot()
-        void execute(nextReason, nextManual)
+        const batch = waiters.splice(0)
+        execute(nextReason, nextManual).then(
+          value => batch.forEach(w => w.resolve(value)),
+          error => batch.forEach(w => w.reject(error))
+        )
       } else {
         emitSnapshot()
       }
@@ -226,8 +245,9 @@ export function createSyncCoordinator({
     if (inFlight) {
       queued = true
       queuedManual = queuedManual || manual
-      queuedReason = manual ? 'manual' : reason
+      queuedReason = queuedManual ? 'manual' : reason
       emitSnapshot()
+      if (manual) return new Promise((resolve,reject) => waiters.push({resolve,reject}))
       return Promise.resolve(null)
     }
     return execute(reason, manual)
@@ -260,7 +280,9 @@ export function createSyncCoordinator({
   async function notifyDraftClosed() {
     if (deferredReload && !hasActiveDraft()) {
       deferredReload = false
+      const token = epoch
       const st = await readStatus()
+      if (token !== epoch || stopped) return currentSnapshot
       lastRawStatus = st
       onStatus(st)
       emitSnapshot()
@@ -287,6 +309,7 @@ export function createSyncCoordinator({
 
   function destroy() {
     stopped = true
+    invalidate()
     clearTimers()
     listeners.clear()
   }

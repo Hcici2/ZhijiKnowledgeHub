@@ -3,6 +3,21 @@ import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { vault } from './store.js'
 import { validateInvite, classifySyncError, describeUnpairResult } from './syncState.js'
 
+function describe(item) {
+  if (!item) return '暂无对应记录'
+  const d=item.document || item.doc || item
+  const lines=[]
+  for(const [k,label] of Object.entries({title:'标题',body:'正文',category:'分类',tags:'标签',day:'日期',priority:'优先级',state:'状态',owner:'执行设备'})){
+    if(d[k]!=null)lines.push(label+' · '+d[k])
+  }
+  for(const [k,label] of Object.entries({due:'截止',completed:'完成',deleted:'移入回收站',ended:'结束'})){
+    if(d[k])lines.push(label+' · '+new Date(d[k]).toLocaleString())
+  }
+  for(const span of d.intervals||[])lines.push((span.work?'工作':'暂停')+' · '+new Date(span.start).toLocaleString()+' 至 '+(span.end?new Date(span.end).toLocaleString():'进行中'))
+  if(d.files)lines.push('附件 · '+(d.files.map(f=>f.name).join('、')||'无'))
+  return lines.join('\n') || d.value?.name || '暂无可比较的文字'
+}
+defineExpose({back(){if(selected.value){selected.value=null;return true}return false}})
 const hosts = ref([])
 const { coordinator } = defineProps({ coordinator: { type: Object, required: true } })
 const snapshot = ref(coordinator.getSnapshot())
@@ -38,7 +53,8 @@ async function action(op, extra = {}) {
   msg.value = ''
   try {
     if (op === 'exchange') {
-      await coordinator.trigger({manual:true,reason:'manual'})
+      const done = await coordinator.trigger({manual:true,reason:'manual'})
+      if(done)msg.value=done.pending?"仍有本机修改待发送":"本轮同步完成"
       return
     }
     const result = await vault.lan({ op, ...extra })
@@ -84,7 +100,8 @@ async function conflicts(id, choice) {
       }
       await vault.lan(payload)
       selected.value = null
-      msg.value = '已处理，点击立即同步接收结果'
+      await coordinator.trigger({manual:true,reason:"manual"})
+      msg.value = '已应用所选方案'
     }
     if (id && !choice) {
       const r = await vault.lan({ op: 'conflicts', id })
@@ -163,8 +180,8 @@ onMounted(() => action('status'))
         </details>
         <div v-for="(id, i) in conflictIds" :key="id"><button @click="conflicts(id)">比较修改 {{ i + 1 }}</button></div>
         <section v-if="selected">
-          <details open><summary>电脑当前版本</summary><pre>{{ JSON.stringify(selected.current, null, 2) }}</pre></details>
-          <details open><summary>本机提交版本</summary><pre>{{ JSON.stringify(selected.incoming, null, 2) }}</pre></details>
+          <details open><summary>电脑当前版本</summary><pre>{{ describe(selected.current) }}</pre></details>
+          <details open><summary>本机提交版本</summary><pre>{{ describe(selected.incoming) }}</pre></details>
           <template v-if="!['active', 'run', 'handoff'].includes(selected.kind)">
             <button v-if="selected.current" @click="conflicts(selected.id, 'current')">保留电脑版本</button>
             <button @click="conflicts(selected.id, 'incoming')">保留本机版本</button>
@@ -174,7 +191,7 @@ onMounted(() => action('status'))
             </template>
           </template>
           <template v-else-if="['active', 'run'].includes(selected.kind)">
-            <details v-if="selected.overlappingRuns?.length" open><summary>关联冲突执行记录（{{ selected.overlappingRuns.length }} 条）</summary><pre>{{ JSON.stringify(selected.overlappingRuns, null, 2) }}</pre></details>
+            <details v-if="selected.overlappingRuns?.length" open><summary>关联冲突执行记录（{{ selected.overlappingRuns.length }} 条）</summary><pre>{{ selected.overlappingRuns.map(describe).join('\n\n') }}</pre></details>
             <p>检测到双端计时冲突，双方原始区间均已保留，请选择裁决方式：</p>
             <button @click="conflicts(selected.id, 'keep_current')">保留电脑执行记录</button>
             <button @click="conflicts(selected.id, 'accept_incoming')">采用本机执行区间</button>

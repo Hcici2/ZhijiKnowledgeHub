@@ -321,7 +321,7 @@ test('coordinator preserves debounce coalescing and single-flight mutex queuing'
 
   // Concurrent triggers while in-flight coalesce into one follow-up run
   await coordinator.trigger({ reason: 'network', manual: false })
-  await coordinator.trigger({ reason: 'manual', manual: true })
+  const queuedRun = coordinator.trigger({ reason: 'manual', manual: true })
   assert.equal(coordinator.getState().queued, true)
   assert.equal(reasons.length, 1)
 
@@ -507,4 +507,33 @@ test('coordinator skips auto exchange when auto is disabled but still honors man
   assert.equal(exchangeCount, 1)
   assert.equal(coordinator.getSnapshot().pendingCount, 0)
   coordinator.destroy()
+})
+
+test('late success cannot reinstate a forgotten device', async () => {
+  let finish
+  const sync=createSyncCoordinator({
+    readStatus:async()=>({peer:'pc',auto:true}),
+    runExchange:()=>new Promise(resolve=>{finish=resolve})
+  })
+  const run=sync.trigger()
+  await Promise.resolve()
+  sync.applyStatus({peer:'',state:'unpaired'})
+  finish({peer:'pc',last:500})
+  await run
+  assert.equal(sync.getSnapshot().paired,false)
+  sync.destroy()
+})
+test('queued manual request observes failure from its own exchange', async () => {
+  let release, n=0
+  const sync=createSyncCoordinator({
+    readStatus:async()=>({peer:'pc',auto:true}),
+    runExchange:async()=>{if(++n===1)return new Promise(resolve=>{release=resolve});throw Error('network')}
+  })
+  const first=sync.trigger()
+  await Promise.resolve()
+  const later=sync.trigger({manual:true})
+  release({peer:'pc'})
+  await first
+  await assert.rejects(later,/network/)
+  sync.destroy()
 })

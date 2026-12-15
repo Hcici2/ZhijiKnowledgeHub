@@ -122,7 +122,9 @@ function cancel(){
   localStorage.removeItem(draftKey);draft.value=null;go(note.value?'阅读':'知识库')
   if(native)void syncCoordinator.notifyDraftClosed()
 }
+const syncPage=ref(null)
 function back(){
+  if(syncPage.value?.back())return true
   if(busy.value)return true
   if(writer.value?.close())return true
   if(page.value==='历史版本'){if(revision.value)revision.value=null;else go('阅读');return true}
@@ -220,7 +222,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read" @changed="notifyDataChanged('desk')"/>
 <Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :templates="sharedTemplates" :disabled="busy"/>
 
-<SyncCenter v-if="native&&page==='设备与同步'" :coordinator="syncCoordinator" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
+<SyncCenter ref="syncPage" v-if="native&&page==='设备与同步'" :coordinator="syncCoordinator" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
 <template v-if="native"><small>完整备份含笔记、回收站、历史、附件、任务、计时、每日回顾和草稿。ZIP 未加密，请保存至可信位置。</small>
 <button class="setting" :disabled="busy||!ready" @click="collectUnused">清理无引用附件</button><button class="setting" :disabled="busy||!ready" @click="documents('backup')">导出完整备份</button>
 <button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。分段加密，解压资料上限 4 GiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
