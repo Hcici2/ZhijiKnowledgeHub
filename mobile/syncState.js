@@ -11,7 +11,7 @@ export const SYNC_PHASES = Object.freeze({
 
 const PHASE_META = Object.freeze({
   unpaired: { label: '未配对', tone: 'neutral' },
-  connected: { label: '已连接', tone: 'ok' },
+  connected: { label: '近期连接过', tone: 'ok' },
   syncing: { label: '同步中', tone: 'active' },
   retrying: { label: '等待重试', tone: 'warn' },
   offline: { label: '离线', tone: 'warn' },
@@ -138,7 +138,7 @@ export function parseLastSuccessAt(status) {
   if (Array.isArray(status.history)) {
     let latest = null
     for (const entry of status.history) {
-      if (entry?.ok !== true) continue
+      if (entry?.ok !== true || !/^(自动|手动)同步：/.test(entry.summary || '')) continue
       const at = parsePositiveTimestamp(entry.at)
       if (at != null && (latest == null || at > latest)) latest = at
     }
@@ -214,8 +214,8 @@ function buildPhaseDetail(phase, ctx) {
     default:
       if (deferredReload) return '已同步最新内容，关闭当前编辑草稿后将自动刷新视图。'
       if (notice) return notice
-      if (pendingCount != null && pendingCount > 0) return `已连接电脑，仍有 ${pendingCount} 条本地变更待同步。`
-      return '已与电脑保持连接，本地数据已同步。'
+      if (pendingCount != null && pendingCount > 0) return `有 ${pendingCount} 条本地变更待同步。`
+      return pendingCount === 0 ? '本机发送队列为空。对端变更以同步回执为准。' : '本机待发送数量暂时未知。'
   }
 }
 

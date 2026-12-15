@@ -54,7 +54,7 @@ async function action(op, extra = {}) {
   try {
     if (op === 'exchange') {
       const done = await coordinator.trigger({manual:true,reason:'manual'})
-      if(done)msg.value=done.pending?"仍有本机修改待发送":"本轮同步完成"
+      if(done?.peer)msg.value=done.pending?"仍有本机修改待发送":"本轮同步完成"
       return
     }
     const result = await vault.lan({ op, ...extra })
@@ -63,7 +63,7 @@ async function action(op, extra = {}) {
     if (op === 'pair') {
       invite.value = ''
       suggestLocalUnpair.value = false
-      msg.value = '配对成功，可点击“立即同步”开始交换测试资料。'
+      msg.value = result.auto ? '配对成功，正在尝试首次同步。' : '配对成功，可点击“立即同步”。'
     } else if (op === 'forget' || op === 'forgetLocal') {
       suggestLocalUnpair.value = false
       conflictIds.value = []
@@ -179,7 +179,8 @@ onMounted(() => action('status'))
       <strong>{{ snapshot.statusLoaded ? (snapshot.phase==='connected' && !snapshot.peerOnline ? '已配对' : snapshot.label) : '正在读取同步状态' }}</strong>
       <p>{{ snapshot.retryPending ? retry+' 秒后重试' : snapshot.detail }}</p>
       <small v-if="snapshot.paired">上次同步成功 · {{ snapshot.lastSuccessText }}</small>
-      <progress v-if="snapshot.transfer" :value="snapshot.transferPercent ?? undefined" max="100" aria-label="附件传输" />
+      <small v-if="info.lastReachable">最近连接 · {{ new Date(info.lastReachable).toLocaleString("zh-CN") }}</small>
+      <progress v-if="snapshot.inFlight && snapshot.transfer" :value="snapshot.transferPercent ?? undefined" max="100" aria-label="附件传输" />
     </div>
     <fieldset :disabled="running" style="border:0;padding:0">
       <template v-if="!snapshot.statusLoaded"><p>{{msg || "读取设备信息中…"}}</p></template><template v-else-if="!info.peer">

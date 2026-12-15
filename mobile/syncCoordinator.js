@@ -142,14 +142,13 @@ export function createSyncCoordinator({
 
   async function refreshStatus() {
     if (stopped) return currentSnapshot
+    const token = epoch
     try {
-      const token = epoch
       const st = await readStatus()
       if (token !== epoch || stopped) return currentSnapshot
-      if (stopped) return currentSnapshot
       return applyStatus(st)
     } catch (err) {
-      if (stopped) return currentSnapshot
+      if (stopped || token !== epoch) return currentSnapshot
       const info = classifySyncError(err)
       lastError = info
       if (info.fatal) {
@@ -279,14 +278,21 @@ export function createSyncCoordinator({
 
   async function notifyDraftClosed() {
     if (deferredReload && !hasActiveDraft()) {
-      deferredReload = false
       const token = epoch
-      const st = await readStatus()
-      if (token !== epoch || stopped) return currentSnapshot
-      lastRawStatus = st
-      onStatus(st)
+      try {
+        const st = await readStatus()
+        if (token !== epoch || stopped || hasActiveDraft()) return currentSnapshot
+        lastRawStatus = st
+        onStatus(st)
+        await onSynced(st, 'draft_closed')
+        if (token === epoch && !stopped) deferredReload = false
+      } catch (err) {
+        if (token !== epoch || stopped) return currentSnapshot
+        lastError = classifySyncError(err)
+        onError(lastError, 'draft_closed', false)
+        if (lastRawStatus?.auto) scheduleRetry()
+      }
       emitSnapshot()
-      await onSynced(st, 'draft_closed')
     }
   }
 

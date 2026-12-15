@@ -155,7 +155,7 @@ test('deriveSyncSnapshot distinguishes all 8 sync phases with readable labels an
 
   const connected = deriveSyncSnapshot(basePaired)
   assert.equal(connected.phase, SYNC_PHASES.CONNECTED)
-  assert.equal(connected.label, '已连接')
+  assert.equal(connected.label, '近期连接过')
   assert.equal(connected.pendingCount, 0)
   assert.equal(connected.pendingText, '0 条')
   assert.equal(connected.lastSuccessAt, 1765180800000)
@@ -571,4 +571,11 @@ test('offline edit reconnects on network callback, publishes native progress and
   assert.deepEqual(reloads,['network','periodic'])
   assert.equal(reasons.length,3)
   sync.destroy()
+})
+
+test('pairing and revocation are never sync receipts',()=>{
+  const s=deriveSyncSnapshot({peer:'pc',peerOnline:true,pending:0,last:'0',
+    history:[{ok:true,at:1765180800000,summary:'完成安全配对'}]})
+  assert.equal(s.lastSuccessAt,null)
+  assert.doesNotMatch(s.detail,/已同步/)
 })
