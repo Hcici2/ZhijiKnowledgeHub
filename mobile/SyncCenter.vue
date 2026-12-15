@@ -1,11 +1,23 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { vault } from './store.js'
 import { validateInvite, classifySyncError, describeUnpairResult } from './syncState.js'
 
 const hosts = ref([])
-const emit = defineEmits(['changed'])
-const info = ref({ pending: 0 }), invite = ref(''), running = ref(false), msg = ref('')
+const { coordinator } = defineProps({ coordinator: { type: Object, required: true } })
+const snapshot = ref(coordinator.getSnapshot())
+const info = computed(() => snapshot.value.raw || {})
+const preferences = [
+  ['auto','自动同步','保存后发送，回到前台时接收修改'],
+  ['autoReconnect','自动重新连接','电脑地址变化时重新发现已配对设备'],
+  ['wifiOnlyAttachments','仅 Wi-Fi 同步附件','其他网络下暂停传输原件']
+]
+const clock = ref(Date.now())
+const retry = computed(() => Math.max(0, Math.ceil((snapshot.value.nextRetryAt-clock.value)/1000)))
+const unsubscribe = coordinator.subscribe(value => { snapshot.value = value })
+const ticker = setInterval(() => { if(snapshot.value.retryPending) clock.value = Date.now() }, 1000)
+onUnmounted(() => { unsubscribe(); clearInterval(ticker) })
+const invite = ref(''), running = ref(false), msg = ref('')
 const suggestLocalUnpair = ref(false)
 
 async function discover() {
@@ -25,15 +37,17 @@ async function action(op, extra = {}) {
   running.value = true
   msg.value = ''
   try {
-    info.value = await vault.lan({ op, ...extra })
+    if (op === 'exchange') {
+      await coordinator.trigger({manual:true,reason:'manual'})
+      return
+    }
+    const result = await vault.lan({ op, ...extra })
+    coordinator.applyStatus(result, {clearError:op==='pair'})
+    if ((op==='pair'||op==='settings') && result.auto) coordinator.notifyNetworkAvailable()
     if (op === 'pair') {
       invite.value = ''
       suggestLocalUnpair.value = false
       msg.value = '配对成功，可点击“立即同步”开始交换测试资料。'
-    } else if (op === 'exchange') {
-      suggestLocalUnpair.value = false
-      emit('changed')
-      msg.value = info.value.pending ? '仍有待发送内容，可继续同步' : '已完成本轮同步'
     } else if (op === 'forget' || op === 'forgetLocal') {
       suggestLocalUnpair.value = false
       conflictIds.value = []
@@ -116,19 +130,29 @@ onMounted(() => action('status'))
 </script>
 <template>
   <section class="sync-center">
-    <p>将电脑和手机连到同一 Wi-Fi，在电脑测试版中允许配对。</p>
+    <div class="overview" aria-live="polite">
+      <strong>{{ snapshot.statusLoaded ? (snapshot.phase==='connected' && !snapshot.peerOnline ? '已配对' : snapshot.label) : '正在读取同步状态' }}</strong>
+      <p>{{ snapshot.retryPending ? retry+' 秒后重试' : snapshot.detail }}</p>
+      <small v-if="snapshot.paired">上次同步成功 · {{ snapshot.lastSuccessText }}</small>
+      <progress v-if="snapshot.transfer" :value="snapshot.transferPercent ?? undefined" max="100" aria-label="附件传输" />
+    </div>
     <fieldset :disabled="running" style="border:0;padding:0">
-      <template v-if="!info.peer">
+      <template v-if="!snapshot.statusLoaded"><p>{{msg || "读取设备信息中…"}}</p></template><template v-else-if="!info.peer">
         <button @click="discover">查找局域网电脑</button>
         <p v-for="h in hosts" :key="h">{{ h }}</p>
         <label>电脑配对串<textarea v-model.trim="invite" rows="3" autocapitalize="off" autocomplete="off" placeholder="粘贴 ZH1 开头的完整配对串" /></label>
         <button class="primary" :disabled="!invite" @click="pair">确认配对</button>
       </template>
       <template v-else>
-        <h3>{{ info.peer }}</h3>
-        <p>待发送 {{ info.pending }} 条 · {{ Number(info.last) ? new Date(Number(info.last)).toLocaleString() : '尚未完成首次同步' }}</p>
-        <button class="primary" @click="action('exchange')">立即同步</button>
-        <label><input type="checkbox" style="width:22px" :checked="info.auto" @change="action('auto', { value: $event.target.checked })">前台闲置时自动同步</label>
+        <div class="setting"><strong>{{info.peer}}</strong><small>{{snapshot.peerOnline ? '近期连接过' : '连接待确认'}}</small></div>
+        <div class="counts"><span>本机待发送 <b>{{snapshot.pendingCount ?? '—'}}</b></span><span>待处理冲突 <b>{{snapshot.conflictCount ?? '—'}}</b></span></div>
+        <button class="primary" :disabled="snapshot.queued" @click="action('exchange')">{{snapshot.queued?'已排队':snapshot.inFlight?'同步中…':'立即同步'}}</button>
+        <h3>同步偏好</h3>
+        <label v-for="[key,name,hint] in preferences" :key="key" class="setting">
+          <span>{{name}}<small>{{hint}}</small></span>
+          <input type="checkbox" role="switch" :checked="snapshot[key]" :disabled="snapshot.inFlight" @change="action('settings',{[key]:$event.target.checked})">
+        </label>
+        <h3>冲突与设备</h3>
         <button @click="conflicts()">查看本机冲突</button>
         <button @click="unpairBoth">撤销两端配对</button>
         <button v-if="suggestLocalUnpair" class="danger" @click="unpairLocalOnly">电脑离线/已撤销：仅解除本机配对</button>
@@ -179,4 +203,20 @@ onMounted(() => action('status'))
   </section>
 </template>
 
-<style scoped>pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30dvh;overflow:auto}</style>
+<style scoped>
+.sync-center{overflow-wrap:anywhere;padding-block:16px}
+fieldset{margin:0;min-inline-size:0}
+.overview{background:var(--wash);border-radius:14px;padding:18px}
+.overview strong{font-size:21px;color:var(--accent)}
+.overview p{margin:4px 0;font-size:14px}
+.counts{display:flex;justify-content:space-between;padding-block:14px;font-size:14px;color:var(--muted)}
+.counts b{font-size:18px;color:var(--ink);font-variant-numeric:tabular-nums}
+.setting{margin:0;color:var(--ink);font-size:16px}
+.setting small{display:block;margin-top:3px}
+input[role=switch]{appearance:none;flex:0 0 46px;width:46px;min-height:28px;height:28px;border-radius:20px;background:var(--edge);padding:3px}
+input[role=switch]::before{content:"";display:block;background:var(--paper);width:20px;height:20px;border-radius:50%}
+input:checked{background:var(--accent)}
+input:checked::before{transform:translateX(18px)}
+button,progress{width:100%;margin-block:5px;accent-color:var(--accent)}
+summary{padding:12px 0;color:var(--accent)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30dvh;overflow:auto}</style>
