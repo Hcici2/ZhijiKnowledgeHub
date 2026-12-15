@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class Workspace : Form {
-    const string Origin="http://127.0.0.1:18766/";
+    static readonly string Origin=Product.IsolatedOnly?"http://127.0.0.1:18873/":"http://127.0.0.1:18766/";
     readonly string app=AppDomain.CurrentDomain.BaseDirectory;
     readonly string profile;
     readonly WebView2 page=new WebView2 {Dock=DockStyle.Fill};
@@ -20,7 +20,7 @@ internal sealed class Workspace : Form {
     readonly UpgradePanel upgrades;
     bool closing,finished,ready;
     Workspace(string path,EventWaitHandle request) {
-        profile=path;activate=request;Text="知己";Width=1240;Height=840;MinimumSize=new Size(420,360);
+        profile=path;activate=request;Text=Product.IsolatedOnly?"知己 · 同步候选版":"知己";Width=1240;Height=840;MinimumSize=new Size(420,360);
         Icon=new Icon(Path.Combine(app,"Zhiji.ico")); Controls.Add(page);
         tray.Icon=Icon;tray.Text="知己";tray.Visible=true;
         var menu=new ContextMenuStrip();menu.Items.Add("打开知己",null,(s,e)=>Reveal());
@@ -89,6 +89,7 @@ internal sealed class Workspace : Form {
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();string sb=Environment.GetEnvironmentVariable("ZHIJI_N1_SANDBOX");
         if(Product.IsolatedOnly && String.IsNullOrEmpty(sb)){var root=new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory).Parent.Parent.Parent; if(root.Name!="program" || !File.Exists(Path.Combine(root.FullName,"current.txt")))return 2;sb=root.Parent.FullName;Environment.SetEnvironmentVariable("ZHIJI_N1_SANDBOX",sb);}
+        if(Product.IsolatedOnly)Environment.SetEnvironmentVariable("ZH_TEST_PORT","18873");
         string profile=String.IsNullOrEmpty(sb)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhijiKnowledgeHub","N1"):Path.Combine(sb,"profile");
         if(args.Length==2 && args[0]=="--after"){int pid;if(Int32.TryParse(args[1],out pid))try{using(var p=Process.GetProcessById(pid))p.WaitForExit(15000);}catch(ArgumentException){}}
         string key;using(var bytes=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(profile.ToLowerInvariant())))key=Updater.Hash(bytes).Substring(0,24);

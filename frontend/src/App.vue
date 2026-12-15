@@ -4668,6 +4668,7 @@ onUnmounted(() => {
         <form v-if="showReviewEditor" class="capture-form" @submit.prevent="saveReviewForDay()">
           <div v-if="reviewRemoteConflict && reviewRemoteConflict.day === selectedDay" class="sync-draft-banner" role="alert">
             <p>检测到其他设备同步更新了这天的每日回顾，你当前的草稿已受保护未被覆盖。</p>
+              <details><summary>比较对端内容</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto">{{ reviewRemoteConflict.content }}</div></details>
             <div class="sync-draft-banner-actions">
               <button type="button" class="search-submit" :disabled="dailyReviewBusy" @click="loadLatestReviewForDay">载入最新版本</button>
               <button v-if="reviewRemoteConflict.fromSave" type="button" class="search-clear" :disabled="dailyReviewBusy" @click="saveReviewForDay(true)">仍以当前草稿覆盖保存</button>
@@ -4812,6 +4813,8 @@ onUnmounted(() => {
               <p v-else>
                 检测到其他设备同步更新了这篇笔记，你当前的草稿已受保护未被覆盖。
               </p>
+              <details v-if="editRemoteConflict.kind === 'modified'"><summary>比较对端内容</summary><div style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:24vh;overflow:auto">{{ editRemoteConflict.title }}
+{{ editRemoteConflict.content }}</div></details>
               <div class="sync-draft-banner-actions">
                 <button v-if="editRemoteConflict.kind === 'modified'" type="button" class="search-submit" :disabled="isSavingEdit" @click="loadLatestNoteForEdit">
                   载入最新版本

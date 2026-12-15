@@ -120,7 +120,7 @@ def launch(command,headless):
             with socket.socket() as probe:
                 probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
                 try: probe.bind(('127.0.0.1',PORT))
-                except OSError as e: raise RuntimeError('本机 18766 端口已被占用。请关闭占用程序后再启动。') from e
+                except OSError as e: raise RuntimeError(f'本机 {PORT} 端口已被占用。请关闭占用程序后再启动。') from e
             logs=PROFILE/'logs'
             logs.mkdir(exist_ok=True)
             with (logs/'server.log').open('ab') as output:
