@@ -118,3 +118,5 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 5. **第六阶段**：构建 Windows 完整集成候选版及 Android `0.1.7-test`（`versionCode 8`）APK，核对 SHA-256 哈希、隔离启动自测并同步交接记录与远程推送。
 
 2026-12-15 · C3-B · 同步概览接入实时订阅，移动构建及 10 项同步测试通过。下一步验证操作与冲突比较。
+
+2026-12-15 · C3-C · 统一手动排队、解绑失效与冲突阅读，12 项定向测试和构建通过。下一步检查窄屏。
