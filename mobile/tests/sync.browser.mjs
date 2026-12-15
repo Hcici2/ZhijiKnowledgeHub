@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -28,7 +29,7 @@ try {
   page.setDefaultTimeout(4000)
   await page.addInitScript(()=>{
     window.androidBridge={}
-    const status={peer:'192.168.1.3',auto:false,autoReconnect:true,wifiOnlyAttachments:true,pending:2,conflictCount:1,peerOnline:true,last:Date.now(),history:[]}
+    const status={peer:location.search?'':'192.168.1.3',auto:false,autoReconnect:true,wifiOnlyAttachments:true,pending:2,conflictCount:1,peerOnline:true,last:Date.now(),history:[]}
     window.Capacitor={PluginHeaders:[{name:'KnowledgeStore',methods:['read','desk','lockSetting','lan'].map(name=>({name,rtype:'promise'}))}],
       nativePromise:async(_,name,data)=>{
         if(name==='read')return {migrated:true,version:'0.1.7-test',build:8,notes:[]}
@@ -57,5 +58,28 @@ try {
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   await page.evaluate(()=>window.zhijiBack())
   assert.equal(await page.getByText('电脑当前版本').count(),0)
+  await page.goto('http://127.0.0.1:'+server.address().port+'/?unpaired')
+  await page.getByText('设置',{exact:true}).click()
+  await page.getByText('设备与同步',{exact:false}).first().click()
+  const gallery=page.locator('input[type=file]:not([capture])').first()
+  await gallery.dispatchEvent('cancel')
+  await page.getByText(/已取消选择/).waitFor()
+  const invite='ZH1|192.168.1.32|38463|'+'a'.repeat(64)+'|'+'b'.repeat(32)
+  const matrix=JSON.parse(execFileSync('python',['-c',
+    "import sys,json;sys.path.insert(0,'../preview-backend');from qr_local import encode_matrix;print(json.dumps(encode_matrix(sys.argv[1])))",invite]))
+  for (const good of [false,true]){
+    const data=await page.evaluate(({matrix,good})=>{
+      const c=document.createElement('canvas')
+      c.width=c.height=(matrix.length+8)*6
+      const ctx=c.getContext('2d')
+      ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle='black'
+      if(good)matrix.forEach((row,y)=>row.forEach((v,x)=>{if(v)ctx.fillRect((x+4)*6,(y+4)*6,6,6)}))
+      return c.toDataURL().split(',')[1]
+    },{matrix,good})
+    await gallery.setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from(data,'base64')})
+    await page.getByText(good?/已识别，请核对/:/未识别到知己/).waitFor()
+  }
+  assert.equal(await page.locator('.sync-center textarea').first().inputValue(),invite)
+  console.log('PASS local gallery cancel, blank image rejection and Windows QR decode before confirmation')
   console.log('PASS mobile sync preferences, manual sync, conflict, back and width')
 }finally{await browser?.close();server.close()}
