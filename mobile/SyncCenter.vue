@@ -123,6 +123,34 @@ async function conflicts(id, choice) {
   }
 }
 
+async function scan(event) {
+  const input=event.target
+  const file=input.files?.[0]
+  input.value=''
+  if(!file || running.value)return
+  let bitmap
+  running.value=true
+  invite.value=''
+  try {
+    if(file.size>20*1024*1024) throw Error('图片超过 20 MiB，请截取二维码区域')
+    bitmap=await createImageBitmap(file)
+    const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height))
+    const canvas=document.createElement('canvas')
+    canvas.width=Math.round(bitmap.width*scale)
+    canvas.height=Math.round(bitmap.height*scale)
+    const ctx=canvas.getContext('2d')
+    ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)
+    const {default: decode}=await import('jsqr')
+    const result=decode(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height)
+    if(!result || validateInvite(result.data)) {
+      msg.value='未识别到知己配对码，请重新拍摄或粘贴配对串'
+      return
+    }
+    invite.value=result.data.trim()
+    msg.value='已识别，请核对电脑地址后确认配对'
+  }catch{msg.value='无法读取图片，请检查相机权限，或从相册选取二维码'}
+  finally{bitmap?.close();running.value=false}
+}
 function pair() {
   const err = validateInvite(invite.value)
   if (err) { msg.value = err; return }
@@ -155,6 +183,11 @@ onMounted(() => action('status'))
     </div>
     <fieldset :disabled="running" style="border:0;padding:0">
       <template v-if="!snapshot.statusLoaded"><p>{{msg || "读取设备信息中…"}}</p></template><template v-else-if="!info.peer">
+        <div class="scan">
+          <label class="file">拍照扫码<input type="file" accept="image/*" capture="environment" @change="scan" @cancel="msg='已取消拍摄，可从相册选择'"></label>
+          <label class="file">从相册识别<input type="file" accept="image/*" @change="scan" @cancel="msg='已取消选择'"></label>
+        </div>
+        <small>在电脑设置中显示配对码。图片只在手机上识别。</small>
         <button @click="discover">查找局域网电脑</button>
         <p v-for="h in hosts" :key="h">{{ h }}</p>
         <label>电脑配对串<textarea v-model.trim="invite" rows="3" autocapitalize="off" autocomplete="off" placeholder="粘贴 ZH1 开头的完整配对串" /></label>
@@ -221,6 +254,7 @@ onMounted(() => action('status'))
 </template>
 
 <style scoped>
+.scan{display:flex;gap:10px}.scan label{flex:1;place-items:center;border:1px solid var(--edge);border-radius:10px;min-height:48px}
 .sync-center{overflow-wrap:anywhere;padding-block:16px}
 fieldset{margin:0;min-inline-size:0}
 .overview{background:var(--wash);border-radius:14px;padding:18px}
