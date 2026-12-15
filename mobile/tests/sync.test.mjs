@@ -537,3 +537,38 @@ test('queued manual request observes failure from its own exchange', async () =>
   await assert.rejects(later,/network/)
   sync.destroy()
 })
+
+test('offline edit reconnects on network callback, publishes native progress and polls for desktop changes',async()=>{
+  const clock=createFakeClock()
+  let online=false
+  const reasons=[], reloads=[], progress=[]
+  const status={peer:'desktop',auto:true}
+  const sync=createSyncCoordinator({
+    readStatus:async()=>status,
+    runExchange:async reason=>{
+      reasons.push(reason)
+      if(!online)throw Error('network unavailable')
+      sync.progress({transfer:'attachment',transferPercent:43})
+      return status
+    },
+    onSynced:async(_,reason)=>reloads.push(reason),
+    setTimer:clock.setTimer,clearTimer:clock.clearTimer,now:clock.now,
+    debounceMs:100,pollMs:9000
+  })
+  sync.subscribe(snapshot=>{if(snapshot.transfer)progress.push(snapshot.transferPercent)})
+  sync.notifyLocalChange()
+  await clock.advanceBy(101)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(sync.getSnapshot().retryPending,true)
+  online=true
+  sync.notifyNetworkAvailable()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(reloads,['network'])
+  assert.ok(progress.includes(43))
+  assert.equal(sync.getSnapshot().retryPending,false)
+  await clock.advanceBy(9001)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(reloads,['network','periodic'])
+  assert.equal(reasons.length,3)
+  sync.destroy()
+})
