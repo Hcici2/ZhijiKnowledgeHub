@@ -65,8 +65,14 @@ public class KnowledgeStore extends Plugin {
     }
     private final java.util.concurrent.ExecutorService syncWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     @PluginMethod public void lan(PluginCall call){
-        syncWorker.execute(()->{try{call.resolve(new JSObject(LanSync.action(getContext(),helper.getWritableDatabase(),call.getData()).toString()));}
-            catch(Exception e){call.reject("局域网同步未完成："+e.getMessage(),e);}});
+        syncWorker.execute(()->{try{
+            LanSync.progress.set((label,percent)->{
+                JSObject event=new JSObject();
+                event.put("reason","progress");event.put("transfer",label);event.put("transferPercent",percent);
+                notifyListeners("lanTrigger",event);
+            });
+            call.resolve(new JSObject(LanSync.action(getContext(),helper.getWritableDatabase(),call.getData()).toString()));}
+            catch(Exception e){call.reject("局域网同步未完成："+e.getMessage(),e);}finally{LanSync.progress.remove();}});
     }
     @PluginMethod public void desk(PluginCall call){
         try{call.resolve(new JSObject(DeskAlarm.process(getContext(),helper.getWritableDatabase(),call.getString("op","read"),call.getData()).toString()));}

@@ -72,6 +72,7 @@ onMounted(()=>{
   if(native && typeof vault.addListener==='function'){
     Promise.resolve(vault.addListener('lanTrigger',ev=>{
       if(!ready.value)return
+      if(ev?.reason==='progress')return syncCoordinator.progress(ev)
       if(ev?.reason==='foreground')syncCoordinator.notifyForeground()
       else syncCoordinator.notifyNetworkAvailable()
     })).then(h=>{lanListenerHandle=h}).catch(()=>{})

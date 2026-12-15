@@ -29,7 +29,7 @@ const preferences = [
 ]
 const clock = ref(Date.now())
 const retry = computed(() => Math.max(0, Math.ceil((snapshot.value.nextRetryAt-clock.value)/1000)))
-const unsubscribe = coordinator.subscribe(value => { snapshot.value = value })
+const unsubscribe = coordinator.subscribe(value => { clock.value = Date.now(); snapshot.value = value })
 const ticker = setInterval(() => { if(snapshot.value.retryPending) clock.value = Date.now() }, 1000)
 onUnmounted(() => { unsubscribe(); clearInterval(ticker) })
 const invite = ref(''), running = ref(false), msg = ref('')

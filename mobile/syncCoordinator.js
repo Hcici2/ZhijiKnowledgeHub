@@ -323,6 +323,11 @@ export function createSyncCoordinator({
     resetBackoff,
     refreshStatus,
     applyStatus,
+    progress({transfer, transferPercent}) {
+      if (stopped || !inFlight || !lastRawStatus?.peer) return
+      lastRawStatus = {...lastRawStatus, transfer, transferPercent}
+      emitSnapshot()
+    },
     subscribe,
     getSnapshot: () => currentSnapshot,
     destroy,

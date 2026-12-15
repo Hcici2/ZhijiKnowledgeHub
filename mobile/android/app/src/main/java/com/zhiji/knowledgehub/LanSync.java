@@ -41,7 +41,12 @@ final class LanSync {
         db.execSQL("INSERT INTO lan_queue(op,uid,base,doc) SELECT "+UUID_SQL+",id,0,document FROM notes");
         set(db,"installed","1");
     }
-    static void set(SQLiteDatabase db,String k,String v){db.execSQL("INSERT OR REPLACE INTO lan_meta VALUES(?,?)",new Object[]{k,v});}
+    static final ThreadLocal<java.util.function.BiConsumer<String,Integer>> progress = new ThreadLocal<>();
+    static void set(SQLiteDatabase db,String k,String v){
+        db.execSQL("INSERT OR REPLACE INTO lan_meta VALUES(?,?)",new Object[]{k,v});
+        if ("transferPercent".equals(k) && progress.get()!=null)
+            progress.get().accept(get(db,"transfer",""),Integer.parseInt(v));
+    }
     static String get(SQLiteDatabase db,String k,String fallback){
         try(Cursor c=db.rawQuery("SELECT v FROM lan_meta WHERE k=?",new String[]{k})){return c.moveToFirst()?c.getString(0):fallback;}
     }

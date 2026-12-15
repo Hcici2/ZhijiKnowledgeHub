@@ -120,6 +120,11 @@ public class LanTest {
             Desk.command(db,"task",new JSONObject().put("title","合成任务").put("note",id),new Desk.Clock(123456,50,1));
             Desk.command(db,"review",new JSONObject().put("day","2026-12-07").put("body","合成回顾"),new Desk.Clock(123460,54,1));
             JSONObject sync=new JSONObject().put("op","exchange");
+            if(!LanSync.isOnWifi(ctx)){
+                try { LanSync.action(ctx,db,sync); fail("expected Wi-Fi deferral"); }
+                catch(LanSync.WifiRequiredException expected){ }
+                LanSync.action(ctx,db,new JSONObject().put("op","settings").put("wifiOnlyAttachments",false));
+            }
             LanSync.action(ctx,db,sync);
             JSONObject fromPc=new JSONObject(Vault.previous(db,"12345678-1234-4123-a123-123456789012"));
             assertEquals("电脑写入",fromPc.getString("body"));
