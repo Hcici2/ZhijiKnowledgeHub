@@ -262,7 +262,7 @@ class SyncRuntime:
             devices: list[dict[str, Any]] = []
             history: list[dict[str, Any]] = []
             conflict_count = 0
-            pending_count = 0
+            pending_count = None
             last_sync_at = self._service.last_sync_at if self._service else 0
             if self.db_path.exists():
                 try:
@@ -278,10 +278,10 @@ class SyncRuntime:
                                     "id": r["id"],
                                     "name": r["name"] or f"Android 设备 {r['id'][:6]}",
                                     "last_seen": last_seen * 1000 if last_seen else 0,
-                                    "online": bool(running and last_seen and (now_sec - last_seen) <= ONLINE_WINDOW_SECONDS),
+                                    "online": bool(running and last_seen and 0 <= (now_sec - last_seen) <= ONLINE_WINDOW_SECONDS),
                                 })
-                                if last_seen * 1000 > last_sync_at:
-                                    last_sync_at = last_seen * 1000
+                                if "success_at" in cols:
+                                    last_sync_at=max(last_sync_at,db.execute("SELECT success_at FROM sync_devices WHERE id=?",(r["id"],)).fetchone()[0])
                             c1 = db.execute("SELECT count(*) FROM sync_conflicts WHERE closed=0").fetchone()[0]
                             c2 = db.execute("SELECT count(*) FROM sync_obj_pending WHERE closed=0").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_obj_pending'").fetchone() else 0
                             conflict_count = int(c1 + c2)

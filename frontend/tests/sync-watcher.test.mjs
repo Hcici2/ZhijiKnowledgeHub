@@ -209,3 +209,18 @@ test('锁定/退出停止监听并丢弃过期响应；同步关闭时停止定�
 
   watcher.stop()
 })
+
+test('failed refresh retries the same version',async()=>{
+  let count=0
+  const watcher=createSyncWatcher({fetchStatus:async()=>makeStatus(),isDraftProtected:()=>false,
+    onRemoteChangeSafe:async()=>{ if(++count===1)throw Error('offline') }})
+  watcher.start()
+  try {
+    await new Promise(resolve=>setImmediate(resolve))
+    watcher.ingestStatus(makeStatus({data_version:1}))
+    await new Promise(resolve=>setImmediate(resolve))
+    watcher.ingestStatus(makeStatus({data_version:1}))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(count,2)
+  }finally{watcher.stop()}
+})

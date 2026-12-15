@@ -31,7 +31,7 @@ export interface SyncStatus {
   active_port: number
   available_addresses: string[]
   devices: SyncDevice[]
-  pending_count: number
+  pending_count: number | null
   conflict_count: number
   last_sync_at: number
   transfer: string
@@ -172,8 +172,8 @@ export function describeSyncState(status: SyncStatus | null): SyncStatePresentat
       badge: '已连接',
       tone: 'active',
       summary: endpoint
-        ? `当前有 ${onlineCount} 台设备在线，服务监听于 ${endpoint}。`
-        : `当前有 ${onlineCount} 台设备在线，局域网同步正常运行中。`
+        ? `当前有 ${onlineCount} 台设备近期连接，服务监听于 ${endpoint}。`
+        : `当前有 ${onlineCount} 台设备近期连接，等待下一轮交换。`
     }
   }
   if (status.state === 'listening' || status.devices.length > 0) {

@@ -59,7 +59,17 @@ with get_db() as db:
     assert row['content'] == '手机同步更新内容'
     assert row['updated_at'] == '2026-12-08T17:00:00Z'
 
-# Explicit overwrite without expected_updated_at succeeds
+# Same-second writes invalidate a previously confirmed revision.
+with get_db() as db:
+    token=db.execute("SELECT revision FROM records WHERE id=?",(rec_id,)).fetchone()[0]
+    db.execute("UPDATE records SET content='newer' WHERE id=?",(rec_id,))
+try:
+    update_record(rec_id, RecordUpdate(content='stale',expected_revision=token))
+except HTTPException as exc:
+    assert exc.status_code==409
+else:
+    raise AssertionError('Same-second edit was lost')
+
 res_force = update_record(rec_id, RecordUpdate(content='确认覆盖后的正文'))
 assert res_force['record']['content'] == '确认覆盖后的正文'
 
@@ -89,6 +99,14 @@ assert get_daily_review(day)['content'] == '手机端写的今日回顾'
 saved = save_daily_review(day, DailyReview(content='合并后的今日回顾', expected_updated_at='2026-12-08T17:01:00Z'))
 assert saved['content'] == '合并后的今日回顾'
 assert saved['updated_at'] is not None
+with get_db() as db:
+    db.execute("UPDATE daily_reviews SET content='newer' WHERE day=?",(day.isoformat(),))
+try:
+    save_daily_review(day,DailyReview(content='stale',expected_revision=saved['revision']))
+except HTTPException as exc:
+    assert exc.status_code==409
+else:
+    raise AssertionError('Same-second review lost')
 ''',
                 ],
                 cwd=backend_dir,

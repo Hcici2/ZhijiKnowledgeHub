@@ -90,6 +90,8 @@ def certificate(root,addr):
 def _ensure_meta_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS sync_events(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,device TEXT,direction TEXT,ok INTEGER NOT NULL,summary TEXT)")
     cols={r[1] for r in db.execute("PRAGMA table_info(sync_devices)")}
+    if "success_at" not in cols:
+        db.execute("ALTER TABLE sync_devices ADD COLUMN success_at INTEGER NOT NULL DEFAULT 0")
     if "name" not in cols:
         db.execute("ALTER TABLE sync_devices ADD COLUMN name TEXT NOT NULL DEFAULT ''")
 
@@ -124,15 +126,20 @@ class Service:
                     if not 1<=size<=2*1024*1024:raise ValueError("请求大小无效")
                     data=json.loads(self.rfile.read(size))
                     if self.path=="/pair":result=owner.pair(data)
-                    elif self.path in ("/ping","/exchange","/objects","/blob/put","/blob/get","/conflicts","/unpair"):
-                        if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
+                    elif self.path in ("/finish","/ping","/exchange","/objects","/blob/put","/blob/get","/conflicts","/unpair"):
+                        if type(data.get("protocol")) is not int or data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
                         mutated=False
                         with transaction(owner.db) as db:
                             _ensure_meta_tables(db)
                             device=db.execute("SELECT id FROM sync_devices WHERE token_hash=?",(digest(self.headers.get("Authorization","")),)).fetchone()
                             if not device:raise PermissionError()
                             dev_id=device[0]
-                            if self.path=="/ping":
+                            if self.path=="/finish":
+                                now=int(time.time()*1000)
+                                db.execute("UPDATE sync_devices SET success_at=? WHERE id=?",(now,dev_id))
+                                _record_event(db,dev_id,"finish",True,"手机确认已完成本轮同步")
+                                result={"ok":True}
+                            elif self.path=="/ping":
                                 result={"protocol":1,"ok":True,"library":owner.library,"device":dev_id,"serverTime":int(time.time()*1000)}
                             else:
                                 if self.path in ("/objects","/exchange"):native_rows.drain(owner.root,db)
@@ -163,7 +170,7 @@ class Service:
                                         _record_event(db,dev_id,"sync",True,f"推送 {1 if data.get('push') else 0} / 下发 {len(result.get('changes',[]))}")
                             now_sec=int(time.time())
                             db.execute("UPDATE sync_devices SET last_seen=? WHERE id=?",(now_sec,dev_id))
-                        if self.path in ("/exchange","/objects","/conflicts") and (mutated or self.path=="/exchange"):
+                        if self.path=="/finish":
                             owner.last_sync_at=int(time.time()*1000)
                         if mutated:
                             owner.data_version+=1
@@ -171,6 +178,7 @@ class Service:
                                 try:owner.on_activity("data_changed")
                                 except Exception:pass
                     else:self.send_error(404);return
+                    result["protocol"]=1
                     raw=json.dumps(result,ensure_ascii=False).encode()
                     self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
                 except PermissionError:self.send_error(403)
@@ -188,7 +196,7 @@ class Service:
             self.invite=(digest(code),expires)
         return f"ZH1|{self.address}|{self.port}|{self.pin}|{code}"
     def pair(self,data):
-        if "protocol" in data and data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
+        if type(data.get("protocol")) is not int or data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
         code=data.get("code")
         if not isinstance(code,str) or not code:raise PermissionError()
         with self.lock:

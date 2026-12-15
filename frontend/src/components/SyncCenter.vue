@@ -284,7 +284,7 @@ onBeforeUnmount(() => {
           <div class="sync-metric-box">
             <dt>待同步 / 冲突</dt>
             <dd>
-              {{ status ? `${status.pending_count} 待同步 · ${status.conflict_count} 冲突` : '—' }}
+              {{ status ? `${status.pending_count ?? '—'} 待转换 · ${status.conflict_count} 冲突` : '—' }}
             </dd>
           </div>
         </dl>
@@ -463,7 +463,7 @@ onBeforeUnmount(() => {
                 <AppIcon name="device" :size="16" />
                 <strong>{{ device.name }}</strong>
                 <span class="sync-device-state" :class="device.online ? 'online' : 'offline'">
-                  {{ device.online ? '在线' : '离线' }}
+                  {{ device.online ? '近期连接' : '连接待确认' }}
                 </span>
               </div>
               <p class="sync-device-meta">

@@ -154,7 +154,9 @@ final class LanSync {
             if(code!=200)throw new IOException("同步服务返回 "+code);
             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){if(out.size()+n>4*1024*1024)throw new IOException("同步响应超限");out.write(buf,0,n);}
-                return new JSONObject(out.toString("UTF-8"));
+                JSONObject reply=new JSONObject(out.toString("UTF-8"));
+                if(!Integer.valueOf(1).equals(reply.opt("protocol")))throw new ProtocolException("协议版本缺失或不兼容");
+                return reply;
             }
         }finally{c.disconnect();}
     }
@@ -402,7 +404,7 @@ final class LanSync {
             if(args.has("auto"))ed.putBoolean("auto",args.optBoolean("auto",true));
             if(args.has("autoReconnect"))ed.putBoolean("autoReconnect",args.optBoolean("autoReconnect",true));
             if(args.has("wifiOnlyAttachments"))ed.putBoolean("wifiOnlyAttachments",args.optBoolean("wifiOnlyAttachments",true));
-            ed.commit();
+            if(!ed.commit())throw new IOException("无法保存同步偏好");
         }else if(op.equals("exchange")){
             if(!pref.contains("token"))throw new IOException("请先配对");
             String reason=args.optString("reason","manual");
@@ -429,7 +431,9 @@ final class LanSync {
                 try{
                     JSONObject cl=rpc(pref,"/conflicts",new JSONObject().put("protocol",1));
                     if(cl.has("items"))set(db,"conflictCount",Integer.toString(cl.getJSONArray("items").length()));
-                }catch(Exception ignored){}
+                }catch(ProtocolException incompatible){throw incompatible;}
+                if(!rpc(pref,"/finish",new JSONObject().put("protocol",1)).getBoolean("ok"))
+                    throw new IOException("电脑尚未确认本轮同步");
                 set(db,"transfer","");set(db,"transferPercent","0");
                 long now=System.currentTimeMillis();
                 set(db,"last",Long.toString(now));set(db,"lastReachable",Long.toString(now));
@@ -458,7 +462,7 @@ final class LanSync {
         }
         String peer=pref.getString("host","");
         long lastReachable=Long.parseLong(get(db,"lastReachable","0"));
-        boolean peerOnline=!peer.isEmpty()&&lastReachable>0&&(System.currentTimeMillis()-lastReachable)<=ONLINE_WINDOW_MS;
+        boolean peerOnline=!peer.isEmpty()&&lastReachable>0&&lastReachable<=System.currentTimeMillis()&&(System.currentTimeMillis()-lastReachable)<=ONLINE_WINDOW_MS;
         int conflicts=Integer.parseInt(get(db,"conflictCount","0"));
         String state=peer.isEmpty()?"unpaired":(conflicts>0?"conflict":(peerOnline?"connected":"offline"));
         try(Cursor c=db.rawQuery("SELECT (SELECT count(*) FROM lan_queue)+(SELECT count(*) FROM obj_queue)",null)){c.moveToFirst();
@@ -466,7 +470,7 @@ final class LanSync {
                 .put("history",history)
                 .put("peer",peer)
                 .put("port",pref.getInt("port",0))
-                .put("peerOnline",peerOnline)
+                .put("lastReachable",lastReachable).put("peerOnline",peerOnline)
                 .put("state",state)
                 .put("auto",pref.getBoolean("auto",true))
                 .put("autoReconnect",pref.getBoolean("autoReconnect",true))

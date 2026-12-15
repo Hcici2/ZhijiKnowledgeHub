@@ -26,9 +26,9 @@ class TransportTest(unittest.TestCase):
                     return res.status,json.loads(raw) if res.status==200 else {}
                 finally:conn.close()
             code=service.invitation().split("|")[-1]
-            self.assertEqual(post("/pair",{"code":"invalid"})[0],403)
-            status,pair=post("/pair",{"code":code});self.assertEqual(status,200)
-            self.assertEqual(post("/pair",{"code":code})[0],403)
+            self.assertEqual(post("/pair",{"protocol":1,"code":"invalid"})[0],403)
+            status,pair=post("/pair",{"protocol":1,"code":code});self.assertEqual(status,200)
+            self.assertEqual(post("/pair",{"protocol":1,"code":code})[0],403)
             token=pair["token"]
             def sync(checkpoint,push=None):
                 status,r=post("/exchange",dict(protocol=1,checkpoint=checkpoint,push=push),token)
@@ -52,12 +52,18 @@ class TransportTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT content FROM records").fetchone()[0],"电脑并发修改")
                 self.assertEqual(json.loads(db.execute("SELECT doc FROM sync_conflicts").fetchone()[0])["body"],"手机并发修改")
             key=conflict["op"]
-            self.assertIn(key,post("/conflicts",{},token)[1]["items"])
-            detail=post("/conflicts",{"id":key},token)[1]
-            self.assertEqual(post("/conflicts",dict(id=key,version=-1,choice="merge",text="combined"),token)[0],400)
-            self.assertTrue(post("/conflicts",dict(id=key,version=detail["version"],choice="merge",text="combined"),token)[1]["ok"])
-            self.assertEqual(post("/conflicts",{},token)[1]["items"],[])
-            self.assertEqual(post("/unpair",{},token)[0],200)
+            self.assertIn(key,post("/conflicts",{"protocol":1},token)[1]["items"])
+            detail=post("/conflicts",{"protocol":1,"id":key},token)[1]
+            self.assertEqual(post("/conflicts",dict(protocol=1,id=key,version=-1,choice="merge",text="combined"),token)[0],400)
+            self.assertTrue(post("/conflicts",dict(protocol=1,id=key,version=detail["version"],choice="merge",text="combined"),token)[1]["ok"])
+            self.assertEqual(post("/conflicts",{"protocol":1},token)[1]["items"],[])
+            for route in ("/pair","/ping","/finish","/conflicts","/exchange","/objects","/blob/get","/blob/put","/unpair"):
+                for invalid in ({},{"protocol":True},{"protocol":"1"}):
+                    self.assertEqual(post(route,invalid,token)[0],400)
+            self.assertEqual(service.last_sync_at,0)
+            self.assertEqual(post("/finish",{"protocol":1},token)[0],200)
+            self.assertGreater(service.last_sync_at,0)
+            self.assertEqual(post("/unpair",{"protocol":1},token)[0],200)
             self.assertEqual(post("/exchange",dict(protocol=1,checkpoint=0),token)[0],403)
             service.close()
             # Close listener before the temporary key and database directory goes away.
@@ -82,13 +88,13 @@ class TransportTest(unittest.TestCase):
                     finally:conn.close()
                 # Default system trust context must reject self-signed cert without explicit pinning
                 with self.assertRaises((ssl.SSLError,OSError)):
-                    post("/pair",{"code":"x"},ssl_ctx=ssl.create_default_context())
+                    post("/pair",{"protocol":1,"code":"x"},ssl_ctx=ssl.create_default_context())
                 # Empty / wrong / expired pairing codes rejected
                 code=service.invitation().split("|")[-1]
                 self.assertEqual(post("/pair",{"protocol":2,"code":code})[0],400)
-                self.assertEqual(post("/pair",{"code":""})[0],403)
+                self.assertEqual(post("/pair",{"protocol":1,"code":""})[0],403)
                 with service.lock:service.invite=(service.invite[0],time.monotonic()-1)
-                self.assertEqual(post("/pair",{"code":code})[0],403)
+                self.assertEqual(post("/pair",{"protocol":1,"code":code})[0],403)
                 # Fresh valid pair
                 code=service.invitation().split("|")[-1]
                 status,pair=post("/pair",{"protocol":1,"code":code})
@@ -148,7 +154,7 @@ class TransportTest(unittest.TestCase):
                 token=pair["token"]
                 payload=os.urandom(140000);digest_hex=hashlib.sha256(payload).hexdigest()
                 # Upload first 64 KiB chunk, then simulate disconnect (close & restart service on same root)
-                s1,r1=post("/blob/put",dict(hash=digest_hex,size=len(payload),offset=0,data=base64.b64encode(payload[:65536]).decode()),token)
+                s1,r1=post("/blob/put",dict(protocol=1,hash=digest_hex,size=len(payload),offset=0,data=base64.b64encode(payload[:65536]).decode()),token)
                 self.assertEqual(s1,200);self.assertEqual(r1,{"offset":65536,"complete":False})
                 # Referencing incomplete blob must fail
                 uid=guid();now=int(time.time()*1000)
@@ -157,13 +163,13 @@ class TransportTest(unittest.TestCase):
                 service.close()
                 # Reconnect to restarted service using same root & existing token
                 service=Service(tmp,address)
-                s_probe,r_probe=post("/blob/put",dict(hash=digest_hex,size=len(payload)),token)
+                s_probe,r_probe=post("/blob/put",dict(protocol=1,hash=digest_hex,size=len(payload)),token)
                 self.assertEqual(s_probe,200);self.assertEqual(r_probe,{"offset":65536,"complete":False})
                 # Resume remaining chunks
                 offset=r_probe["offset"]
                 while offset<len(payload):
                     chunk=payload[offset:offset+65536]
-                    st,ack=post("/blob/put",dict(hash=digest_hex,size=len(payload),offset=offset,data=base64.b64encode(chunk).decode()),token)
+                    st,ack=post("/blob/put",dict(protocol=1,hash=digest_hex,size=len(payload),offset=offset,data=base64.b64encode(chunk).decode()),token)
                     self.assertEqual(st,200);offset=ack["offset"]
                 self.assertTrue(ack["complete"])
                 # Duplicate exchange after simulated dropped response is idempotent
