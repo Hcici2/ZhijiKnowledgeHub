@@ -126,3 +126,5 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
 2026-12-15 · C4 · 本地拍照和相册二维码解码，Windows 矩阵与 jsQR 互通测试通过。相机授权和拒绝仍需真机验证。
 
 2026-12-15 · D1 · 修订校验、失败重试、协议与同步回执保护，桌面前端 28、移动 JS 19、服务端定向 11 项通过。仅主机测试，真机待验收。
+
+2026-12-15 · D2 · 候选软件源码 31adb1e，测试至 124b911。Android 主机 16 项通过，含 Windows TLS 双向交换、身份重定位；隔离安装与窗口退出通过。详见 docs/ZH-SYNC-003.md，下一步为合成资料真机断网自动恢复验收。
