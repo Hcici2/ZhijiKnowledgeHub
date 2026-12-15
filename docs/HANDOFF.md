@@ -116,3 +116,5 @@ $env:PYTHONPATH = "sync_lab"; preview-backend\.venv\Scripts\python.exe -m unitte
    - 补齐 `syncCoordinator.js` 单元测试、断网恢复、CA 指纹跨 IP 重发现、冲突保护与草稿安全全套自动化与跨实现 TLS 回归测试。
 4. **第五阶段**：完成 Android 同步中心与双端联调实机界面核验。
 5. **第六阶段**：构建 Windows 完整集成候选版及 Android `0.1.7-test`（`versionCode 8`）APK，核对 SHA-256 哈希、隔离启动自测并同步交接记录与远程推送。
+
+2026-12-15 · C3-B · 同步概览接入实时订阅，移动构建及 10 项同步测试通过。下一步验证操作与冲突比较。
