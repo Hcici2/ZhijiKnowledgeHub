@@ -91,6 +91,7 @@ class IntegratedSyncRuntimeTest(unittest.TestCase):
                 self.assertEqual(s_ping2, 200)
                 self.assertEqual(r_ping2["device"], dev_id)
                 self.assertTrue(rt.status()["devices"][0]["online"])
+                self.assertEqual(rt.status()["last_sync_at"],0)
 
                 # Create conflict and verify human-readable diff + resolution via SyncRuntime
                 uid = guid()

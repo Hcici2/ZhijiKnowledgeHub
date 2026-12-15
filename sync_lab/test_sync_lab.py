@@ -155,7 +155,7 @@ class TransportTest(unittest.TestCase):
                 payload=os.urandom(140000);digest_hex=hashlib.sha256(payload).hexdigest()
                 # Upload first 64 KiB chunk, then simulate disconnect (close & restart service on same root)
                 s1,r1=post("/blob/put",dict(protocol=1,hash=digest_hex,size=len(payload),offset=0,data=base64.b64encode(payload[:65536]).decode()),token)
-                self.assertEqual(s1,200);self.assertEqual(r1,{"offset":65536,"complete":False})
+                self.assertEqual(s1,200);self.assertEqual(r1,{"protocol":1,"offset":65536,"complete":False})
                 # Referencing incomplete blob must fail
                 uid=guid();now=int(time.time()*1000)
                 doc=dict(id=uid,title="断点续传",body="含附件",category="学习",tags="",created=now,updated=now,deleted=0,files=[dict(id=guid(),name="sample.bin",hash=digest_hex)])
@@ -164,7 +164,7 @@ class TransportTest(unittest.TestCase):
                 # Reconnect to restarted service using same root & existing token
                 service=Service(tmp,address)
                 s_probe,r_probe=post("/blob/put",dict(protocol=1,hash=digest_hex,size=len(payload)),token)
-                self.assertEqual(s_probe,200);self.assertEqual(r_probe,{"offset":65536,"complete":False})
+                self.assertEqual(s_probe,200);self.assertEqual(r_probe,{"protocol":1,"offset":65536,"complete":False})
                 # Resume remaining chunks
                 offset=r_probe["offset"]
                 while offset<len(payload):

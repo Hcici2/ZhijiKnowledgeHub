@@ -56,7 +56,7 @@ test('同步状态文案准确覆盖关闭、等待配对、已连接、冲突�
     devices: [{ id: 'dev-1', name: 'Pixel', last_seen: 1700000000000, online: true }]
   }))
   assert.equal(connected.badge, '已连接')
-  assert.match(connected.summary, /1 台设备在线/)
+  assert.match(connected.summary, /1 台设备近期连接/)
 
   const conflict = describeSyncState(baseStatus({ state: 'conflict', conflict_count: 2 }))
   assert.equal(conflict.badge, '待处理冲突 (2)')
