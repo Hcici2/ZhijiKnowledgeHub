@@ -672,6 +672,7 @@ async function loadCategories() {
     if (authState.value === 'ready') knownCategories.value = data.categories
   } catch {
     // The form still accepts an explicit category when the list is unavailable.
+    return false
   }
 }
 
@@ -1197,6 +1198,7 @@ async function loadDailyReview(day: string, silent = false) {
     if (!silent && request === latestReviewRequest && authState.value === 'ready') dailyReviewError.value = '无法读取每日回顾。'
   } finally {
     if (!silent && request === latestReviewRequest) dailyReviewLoading.value = false
+    return false
   }
 }
 
@@ -1504,6 +1506,7 @@ async function loadRecords(readingAnchor?: number, silent = false) {
     }
   } finally {
     if (!silent && request === latestRequest) isLoading.value = false
+    return false
   }
 }
 
@@ -1792,6 +1795,7 @@ async function loadAttachmentLibrary() {
     if (authState.value === 'ready' && trash === attachmentTrashVisible.value) attachmentLibrary.value = result.attachments
   } catch (error) {
     libraryAttachmentsError.value = error instanceof Error ? error.message : '无法读取附件库。'
+    return false
   } finally { libraryAttachmentsLoading.value = false }
 }
 function toggleAttachmentTrash() {
@@ -2429,6 +2433,7 @@ async function loadSettingsOverview() {
     if (authState.value === 'ready') settingsOverview.value = result
   } catch {
     if (authState.value === 'ready') settingsOverviewError.value = true
+    return false
   }
 }
 
@@ -2846,6 +2851,7 @@ async function loadLinkRecord(id: number, keepVisible = false, silent = false) {
     if (!silent && version === linkPageVersion && authState.value === 'ready') linkError.value = keepVisible ? '无法读取最新详情，正在显示列表中的内容。' : '无法打开这条记录。'
   } finally {
     if (!silent && version === linkPageVersion) linkLoading.value = false
+    return false
   }
 }
 
@@ -3525,6 +3531,7 @@ async function loadTasks(silent = false) {
     if (!silent && request === taskRequest && authState.value === 'ready') tasksLoadError.value = '无法读取待办事项。'
   } finally {
     if (!silent && request === taskRequest) tasksLoading.value = false
+    return false
   }
 }
 
@@ -3632,7 +3639,8 @@ async function applySilentSyncRefresh() {
   if (detailOpen.value && linkedRecord.value && editingId.value === null) {
     jobs.push(loadLinkRecord(linkedRecord.value.id, true, true))
   }
-  await Promise.all(jobs)
+  const results = await Promise.all(jobs)
+  if (results.includes(false)) throw new Error('部分同步内容读取失败，将自动重试')
   syncDeferredNotice.value = ''
   if (typeof window !== 'undefined' && prevWindowScrollY > 0) {
     await nextTick()
