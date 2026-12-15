@@ -9,7 +9,14 @@ using System.Security.Cryptography;
 class Setup {
     [STAThread] static int Main(string[] args) {
         bool test = args.Length >= 2 && args[0] == "--isolated";
-        if(Payload.IsolatedOnly && !test){MessageBox.Show("此验收包仅允许隔离安装。");return 2;}
+        bool candidate=Payload.IsolatedOnly && args.Length==0;
+        if(candidate){
+            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhijiSync003Candidate");
+            if(MessageBox.Show("安装知己同步候选版至 "+folder+"？仅用于合成资料测试。","知己 · 同步候选版",MessageBoxButtons.OKCancel)!=DialogResult.OK)return 2;
+            args=new[]{"--isolated",folder};
+            test=true;
+        }
+        if(Payload.IsolatedOnly && !test)return 2;
         bool update=Array.IndexOf(args,"--apply-update")>=0;
         bool remove = Array.IndexOf(args,"--uninstall") >= 0;
         string tmp = Path.Combine(Path.GetTempPath(),"ZhijiSetup-"+Guid.NewGuid().ToString("N"));
@@ -56,6 +63,7 @@ class Setup {
                 child.WaitForExit();
                 if(child.ExitCode!=0) throw new Exception(err);
             }
+            if(candidate)Process.Start(new ProcessStartInfo(Path.Combine(args[1],"program","launch.vbs")){UseShellExecute=true});
             if(!test){
                 const string key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZhijiKnowledgeHubN1";
                 if(remove)Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key,false);
@@ -75,7 +83,7 @@ class Setup {
             if(!test && !update) MessageBox.Show(remove?"卸载完成，个人资料已保留。":"安装完成。双击桌面「知己」开始使用。","知己 N1");
             return 0;
         } catch(Exception ex) {
-            if(test) Console.Error.WriteLine(ex.Message); else MessageBox.Show(ex.Message,"知己安装失败");
+            if(test && !candidate) Console.Error.WriteLine(ex.Message); else MessageBox.Show(ex.Message,"知己安装失败");
             return 1;
         } finally {
             // Only remove the random temporary directory just created by this process.

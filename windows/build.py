@@ -17,7 +17,7 @@ ROOT=HERE.parent
 
 def runtime_packages():
     found={}
-    pending=['fastapi','pydantic','uvicorn']
+    pending=['fastapi','pydantic','uvicorn','cryptography']
     while pending:
         d=metadata.distribution(pending.pop())
         name=d.metadata['Name'].lower()
@@ -67,8 +67,10 @@ def build(output, version, certificate, isolated_only):
                     if src.is_file() and dst not in written:
                         z.write(src,dst)
                         written.add(dst)
-            for name in ('main.py','timer.py','local_auth.py','attachments.py','record_export.py','excel_export.py'):
+            for name in ('main.py','timer.py','local_auth.py','attachments.py','record_export.py','excel_export.py','sync_runtime.py','qr_local.py'):
                 z.write(ROOT/'preview-backend'/name,'preview-backend/'+name)
+            for name in ('blobs','conflicts','discover','focus','journal','native_rows','objects','service'):
+                z.write(ROOT/'sync_lab'/(name+'.py'),'sync_lab/'+name+'.py')
             z.writestr('app/version.txt',version)
             for p in shell.iterdir(): z.write(p,'app/'+p.name)
             for p in (HERE/'app').iterdir():
