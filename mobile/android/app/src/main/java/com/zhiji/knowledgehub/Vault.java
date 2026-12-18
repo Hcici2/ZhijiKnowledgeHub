@@ -1,6 +1,7 @@
 package com.zhiji.knowledgehub;
 
 import android.database.Cursor;
+import android.util.JsonWriter;
 import android.database.sqlite.SQLiteDatabase;
 import org.json.*;
 import java.io.*;
@@ -10,6 +11,7 @@ import java.util.*;
 import java.util.zip.*;
 
 final class Vault {
+    static final long MANIFEST_LIMIT=64L*1024*1024;
     static final long ARCHIVE_LIMIT=4L*1024*1024*1024, STAGE_LIMIT=ARCHIVE_LIMIT+128L*1024*1024;
     static void upgrade(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE history(id TEXT PRIMARY KEY NOT NULL,note TEXT NOT NULL,at INTEGER NOT NULL,document TEXT NOT NULL)");
@@ -97,23 +99,94 @@ final class Vault {
         for(String hash:unused)db.delete("media","hash=?",new String[]{hash});
         return unused.size();
     }
+    // Enforce the limits on actual uncompressed UTF-8 bytes before passing
+    // them to ZIP. Closing this one entry must leave the rest of the ZIP open.
+    static final class ManifestOutput extends OutputStream {
+        private final OutputStream zip;
+        private final MessageDigest digest;
+        private final long available;
+        private long bytes;
+        ManifestOutput(OutputStream zip,MessageDigest digest,long mediaBytes){
+            this.zip=zip;
+            this.digest=digest;
+            this.available=ARCHIVE_LIMIT-mediaBytes;
+        }
+        @Override public void write(int b)throws IOException{
+            write(new byte[]{(byte)b},0,1);
+        }
+        @Override public void write(byte[] b,int offset,int length)throws IOException{
+            if(bytes+length>MANIFEST_LIMIT)throw new IOException("笔记清单超过 64 MiB，本次未完成备份");
+            if(bytes+length>available)throw new IOException("资料超过当前完整备份限制");
+            zip.write(b,offset,length);
+            digest.update(b,offset,length);
+            bytes+=length;
+        }
+    }
+    private static void jsonValue(JsonWriter out,Object value)throws Exception{
+        if(value instanceof JSONObject){
+            JSONObject obj=(JSONObject)value;
+            out.beginObject();
+            for(Iterator<String> it=obj.keys();it.hasNext();){
+                String key=it.next();
+                jsonValue(out.name(key),obj.get(key));
+            }
+            out.endObject();
+        }else if(value instanceof JSONArray){
+            JSONArray list=(JSONArray)value;
+            out.beginArray();
+            for(int i=0;i<list.length();i++)jsonValue(out,list.get(i));
+            out.endArray();
+        }else if(value instanceof String)out.value((String)value);
+        else if(value instanceof Number)out.value((Number)value);
+        else if(value instanceof Boolean)out.value((boolean)value);
+        else if(value==JSONObject.NULL)out.nullValue();
+        else throw new IOException("备份中包含不支持的字段");
+    }
+    private static void manifest(SQLiteDatabase db,OutputStream bytes,String draft)throws Exception{
+        try(JsonWriter out=new JsonWriter(new BufferedWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8)))){
+            out.beginObject().name("format").value("zhiji-vault").name("schema").value(3);
+            out.name("desk").beginArray();
+            try(Cursor c=db.rawQuery("SELECT doc FROM desk ORDER BY rowid",null)){
+                while(c.moveToNext())jsonValue(out,new JSONObject(c.getString(0)));
+            }
+            out.endArray().name("notes").beginArray();
+            try(Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id",null)){
+                while(c.moveToNext()){
+                    JSONObject note=new JSONObject(c.getString(0));
+                    checkFiles(db,note);
+                    jsonValue(out,note);
+                }
+            }
+            out.endArray().name("history").beginArray();
+            try(Cursor c=db.rawQuery("SELECT id,note,at,document FROM history ORDER BY at DESC,id",null)){
+                while(c.moveToNext()){
+                    JSONObject note=new JSONObject(c.getString(3));
+                    checkFiles(db,note);
+                    out.beginObject().name("id").value(c.getString(0)).name("note").value(c.getString(1))
+                            .name("at").value(c.getLong(2)).name("document");
+                    jsonValue(out,note);
+                    out.endObject();
+                }
+            }
+            out.endArray().name("draft").value(draft).endObject();
+        }
+    }
     static void exportAll(SQLiteDatabase db,OutputStream output,String draft) throws Exception {
-        JSONObject manifest=new JSONObject().put("format","zhiji-vault").put("schema",3).put("desk",Desk.all(db));
-        JSONArray notes=new JSONArray();
-        try(Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id",null)){
-            while(c.moveToNext()){JSONObject n=new JSONObject(c.getString(0));checkFiles(db,n);notes.put(n);}
-        }
-        JSONArray history=revisions(db,null);
-        for(int i=0;i<history.length();i++)checkFiles(db,history.getJSONObject(i).getJSONObject("document"));
-        manifest.put("notes",notes).put("history",history).put("draft",draft);
-        byte[] json=manifest.toString().getBytes(StandardCharsets.UTF_8);
-        if(json.length>64*1024*1024)throw new IOException("笔记清单超过 64 MiB，本次未完成备份");
+        long mediaBytes=0;
         try(Cursor c=db.rawQuery("SELECT SUM(total),MAX(total),COUNT(*) FROM (SELECT SUM(length(body)) total FROM media GROUP BY hash)",null)){
-            if(c.moveToFirst()&&(c.getLong(0)+json.length>ARCHIVE_LIMIT||c.getLong(1)>268435456L||c.getLong(2)>16382))throw new IOException("资料超过当前完整备份限制");
+            if(c.moveToFirst()){
+                mediaBytes=c.getLong(0);
+                if(mediaBytes>ARCHIVE_LIMIT||c.getLong(1)>268435456L||c.getLong(2)>16382)
+                    throw new IOException("资料超过当前完整备份限制");
+            }
         }
-        String digest=hex(MessageDigest.getInstance("SHA-256").digest(json));int originals=0;
+        MessageDigest sha=MessageDigest.getInstance("SHA-256");
+        int originals=0;
         try(ZipOutputStream zip=new ZipOutputStream(output)){
-            zip.putNextEntry(new ZipEntry("library.json"));zip.write(json);zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("library.json"));
+            manifest(db,new ManifestOutput(zip,sha,mediaBytes),draft);
+            zip.closeEntry();
+            String digest=hex(sha.digest());
             try(Cursor c=db.rawQuery("SELECT DISTINCT hash FROM media",null)){
                 while(c.moveToNext()){originals++;String h=c.getString(0);zip.putNextEntry(new ZipEntry("media/"+h));stream(db,h,zip);zip.closeEntry();}
             }
@@ -136,7 +209,7 @@ final class Vault {
             Enumeration<? extends ZipEntry> e=zip.entries();
             while(e.hasMoreElements()){
                 ZipEntry z=e.nextElement();String name=z.getName();long size=z.getSize();
-                long limit=name.equals("library.json")?64L*1024*1024:name.equals("complete.txt")?96:name.matches("media/[0-9a-f]{64}")?256L*1024*1024:-1;
+                long limit=name.equals("library.json")?MANIFEST_LIMIT:name.equals("complete.txt")?96:name.matches("media/[0-9a-f]{64}")?256L*1024*1024:-1;
                 if(!paths.add(name)||paths.size()>16384||size<0||size>limit)throw new IOException("备份目录、条目或大小无效");
                 total+=size;if(total>ARCHIVE_LIMIT)throw new IOException("备份展开后超过 4 GiB");
             }
@@ -155,7 +228,7 @@ final class Vault {
                 String path=entry.getName();if(complete||!entries.add(path))throw new IOException("重复的备份项目");
                 if(path.equals("library.json")){
                     ByteArrayOutputStream text=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
-                    while((n=zip.read(buf))!=-1){if(text.size()+n>64*1024*1024)throw new IOException("笔记清单超过可导入大小");text.write(buf,0,n);}
+                    while((n=zip.read(buf))!=-1){if(text.size()+n>MANIFEST_LIMIT)throw new IOException("笔记清单超过可导入大小");text.write(buf,0,n);}
                     budget[0]+=text.size();
                     digest=hex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()));
                     manifest=new JSONObject(text.toString("UTF-8"));
