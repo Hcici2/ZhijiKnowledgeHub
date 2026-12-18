@@ -40,6 +40,21 @@ try {
     }
   },key)
   await page.goto('http://127.0.0.1:' + server.address().port)
+  for(const mode of ['light','dark']){
+    await page.emulateMedia({colorScheme:mode})
+    const ratio=await page.getByRole('searchbox').evaluate(input=>{
+      const hint=getComputedStyle(input,'::placeholder')
+      const rgb=value=>value.match(/[.0-9]+/g).slice(0,3).map(Number)
+      const luminance=color=>rgb(color).map(v=>v/255)
+        .map(c=>c<=.04045 ? c/12.92 : ((c+.055)/1.055)**2.4)
+        .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0)
+      const fg=luminance(hint.color),bg=luminance(getComputedStyle(input.form).backgroundColor)
+      return Number(hint.opacity)===1 ? (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05) : 0
+    })
+    console.log('S25',mode,'search placeholder on wash',ratio.toFixed(2))
+    assert.ok(ratio>=4.5)
+  }
+  await page.emulateMedia({colorScheme:'light'})
   await page.getByText('新建笔记').click()
   const body = page.getByLabel('正文')
   const save = page.getByRole('button',{name:'保存笔记'})
