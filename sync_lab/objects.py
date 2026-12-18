@@ -39,6 +39,14 @@ def commit(db,device,p,*,native=True,adjudicated=False):
                 break
     if conflict:db.execute("INSERT INTO sync_obj_pending VALUES(?,?,?,0)",(op,uid,json.dumps(d,ensure_ascii=False)))
     else:
+        if kind=="task" and head:
+            # Older senders may omit fields that they cannot edit. Preserve them on
+            # the wire and in the native rows. An explicit zero still clears them.
+            previous=json.loads(head["doc"])
+            d=dict(d)
+            for field in ("plan","planEnd","reminder"):
+                if field in previous:d.setdefault(field,previous[field])
+            if "plan" in p["doc"] and not d["plan"]:d["planEnd"]=0
         rev=db.execute("INSERT INTO sync_obj(uid,kind,doc,owner) VALUES(?,?,?,?)",(uid,kind,json.dumps(d,ensure_ascii=False),owner)).lastrowid
         if native and db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_native_ids'").fetchone():
             from native_rows import project_object

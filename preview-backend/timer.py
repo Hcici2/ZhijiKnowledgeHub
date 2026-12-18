@@ -271,7 +271,10 @@ def timer_router(get_db,auth):
     def plan(tid:int,p:Plan):
         def write(db,now):
             task(db,tid)
-            db.execute('UPDATE timer_task SET start=?,end=?,notified=CASE WHEN remind IS ? THEN notified ELSE NULL END,remind=? WHERE task_id=?',(p.start,p.end,p.remind,p.remind,tid))
+            db.execute("""INSERT INTO timer_task(task_id,start,end,remind) VALUES(?,?,?,?)
+                ON CONFLICT(task_id) DO UPDATE SET start=excluded.start,end=excluded.end,
+                notified=CASE WHEN timer_task.remind IS excluded.remind THEN timer_task.notified ELSE NULL END,
+                remind=excluded.remind""",(tid,p.start,p.end,p.remind))
         return transact(write)
     @router.post('/runs/{rid}/correct')
     def correction(rid:str,c:Correction):

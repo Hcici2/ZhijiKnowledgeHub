@@ -5,11 +5,49 @@ import blobs,objects
 from journal import guid,iso,milliseconds
 
 TABLES={"note_tasks":"id","daily_reviews":"day","record_versions":"id","categories":"name","note_templates":"id","saved_searches":"id","timer_run":"id","timer_interval":"run_id","attachments":"id"}
+def _install_plan_queue(db):
+    """Plan fields share the task revision. Notification delivery stays local."""
+    missing = False
+    for op, row, changed in [
+        ("INSERT", "new", "new.start IS NOT NULL OR new.end IS NOT NULL OR new.remind IS NOT NULL"),
+        ("DELETE", "old", "old.start IS NOT NULL OR old.end IS NOT NULL OR old.remind IS NOT NULL"),
+        ("UPDATE", "new", "old.start IS NOT new.start OR old.end IS NOT new.end OR old.remind IS NOT new.remind"),
+    ]:
+        name = "native_task_plan_" + op
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone():
+            continue
+        missing = True
+        db.execute(f"""CREATE TRIGGER {name} AFTER {op} ON timer_task
+            WHEN ({changed}) AND NOT EXISTS(SELECT 1 FROM sync_guard)
+            BEGIN
+                INSERT INTO sync_native_queue(tab,local,removed,link)
+                VALUES('note_tasks',{row}.task_id,0,NULL);
+            END""")
+    if not missing:
+        return
+    # Older candidates could have committed plan-only edits without an outbox entry.
+    # Compare just the shared fields so an upgrade doesn't manufacture unrelated edits.
+    for task_id, start, end, remind, raw in db.execute("""
+        SELECT t.id,p.start,p.end,p.remind,h.doc FROM note_tasks t
+        JOIN sync_native_ids i ON i.kind='note_tasks' AND i.local=CAST(t.id AS TEXT)
+        JOIN sync_obj h ON h.seq=(SELECT max(seq) FROM sync_obj WHERE uid=i.uid)
+        LEFT JOIN timer_task p ON p.task_id=t.id
+        WHERE t.deleted_at IS NULL AND h.kind='task'"""):
+        doc = json.loads(raw)
+        if [int((doc.get(k) or 0)//1000) for k in ("plan","planEnd","reminder")] != [start or 0,end or 0,remind or 0]:
+            db.execute("""INSERT INTO sync_native_queue(tab,local,removed,link)
+                SELECT 'note_tasks',?,0,NULL WHERE NOT EXISTS(
+                    SELECT 1 FROM sync_native_queue WHERE tab='note_tasks' AND local=?)""",
+                (task_id,str(task_id)))
+
+
 def install(db):
     db.execute("CREATE TABLE IF NOT EXISTS sync_native_ids(kind TEXT,local TEXT,uid TEXT UNIQUE,PRIMARY KEY(kind,local))")
     db.execute("CREATE TABLE IF NOT EXISTS sync_native_queue(n INTEGER PRIMARY KEY,tab TEXT,local TEXT,removed INTEGER,link INTEGER)")
     db.execute("CREATE TABLE IF NOT EXISTS sync_guard(flag INTEGER PRIMARY KEY)")
     existing={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if {"timer_task","note_tasks","sync_obj"} <= existing:
+        _install_plan_queue(db)
     if "timer_run" in existing:
         db.execute("""CREATE TRIGGER IF NOT EXISTS sync_single_executor BEFORE INSERT ON timer_run WHEN new.end IS NULL AND
             EXISTS(SELECT 1 FROM sync_obj WHERE kind='active' AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid))
@@ -188,5 +226,9 @@ def project_object(db,d):
             local=db.execute("INSERT INTO note_tasks(record_id,title,due_date,due_time,completed_at,priority,deleted_at) VALUES(?,?,?,?,?,?,NULL)",vals).lastrowid
             db.execute("INSERT INTO sync_native_ids VALUES('note_tasks',?,?)",(str(local),d["id"]))
         seconds=lambda field: int(d[field]/1000) if d.get(field) else None
-        db.execute("UPDATE timer_task SET uid=?,start=?,end=?,remind=? WHERE task_id=?",(uuid.UUID(d["id"]).hex,seconds("plan"),seconds("planEnd"),seconds("reminder"),local))
+        db.execute("""INSERT INTO timer_task(uid,start,end,remind,task_id) VALUES(?,?,?,?,?)
+            ON CONFLICT(task_id) DO UPDATE SET uid=excluded.uid,start=excluded.start,end=excluded.end,
+            notified=CASE WHEN timer_task.remind IS excluded.remind THEN timer_task.notified ELSE NULL END,
+            remind=excluded.remind""",
+            (uuid.UUID(d["id"]).hex,seconds("plan"),seconds("planEnd"),seconds("reminder"),local))
     finally:db.execute("DELETE FROM sync_guard")
