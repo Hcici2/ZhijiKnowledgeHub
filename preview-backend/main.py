@@ -28,8 +28,16 @@ from pydantic import BaseModel, Field
 # 1. 创建知己后台
 # ==============================
 
+# The installer's PID marker confines the health check to its own read-only process.
+UPDATE_PROBE = os.environ.pop("ZHIJI_UPDATE_PROBE_PID", "") == str(os.getpid())
+
+
 @asynccontextmanager
 async def lifespan(app):
+    if UPDATE_PROBE:
+        yield
+        return
+
     async def maintain_trash():
         while True:
             try:
@@ -97,6 +105,8 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost
 
 @app.middleware("http")
 async def protect_browser_requests(request: Request, call_next):
+    if UPDATE_PROBE and (request.method != "GET" or request.url.path != "/api/health"):
+        return Response(status_code=503)
     if request.url.path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
         allowed_origins = {
             "http://127.0.0.1:8765", "http://localhost:5173", "http://127.0.0.1:5173",
@@ -374,8 +384,9 @@ def init_db():
         conn.close()
 
 
-# 启动后台时自动检查数据库
-init_db()
+# 安装器已经在独立副本执行迁移。探测期间不重复初始化或触发后台写入。
+if not UPDATE_PROBE:
+    init_db()
 
 
 # ==============================
@@ -460,6 +471,7 @@ async def health_check():
         "desktop_ready": (frontend_dist / "index.html").is_file(),
         "sync_lab": bool(getattr(app.state,"sync_lab_origin",None)),
         "sync_integrated": sync_runtime is not None,
+        "upgrade_probe": UPDATE_PROBE,
         "desktop_instance": getattr(app.state, "desktop_instance", "")
     }
 

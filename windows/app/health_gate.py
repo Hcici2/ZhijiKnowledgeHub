@@ -3,19 +3,26 @@ import asyncio
 import json
 import os
 import socket
+import sqlite3
+from contextlib import closing
 from urllib.request import ProxyHandler, build_opener
 
-from desktop import PROFILE, sandbox
-from main import app, get_db
+from desktop import PROFILE, SCHEMA, sandbox
+
+# Must be set before importing the application: its ordinary bootstrap migrates the DB.
+os.environ['ZHIJI_UPDATE_PROBE_PID'] = str(os.getpid())
+from main import app, DB_PATH, SCHEMA_VERSION, UPDATE_PROBE
 import uvicorn
 
 
 async def check():
+    if not UPDATE_PROBE or DB_PATH != (PROFILE / 'data' / 'zhiji.db').resolve():
+        raise RuntimeError('升级探测必须在隔离的只读进程中运行')
     if sandbox and os.getenv('ZH_TEST_FAIL') == 'startup':
         raise RuntimeError('Simulated startup failure')
 
     async def restricted(scope, receive, send):
-        if scope['type'] == 'http' and scope['path'] != '/api/health':
+        if scope['type'] == 'http' and (scope['method'] != 'GET' or scope['path'] != '/api/health'):
             await send({'type': 'http.response.start', 'status': 503, 'headers': []})
             await send({'type': 'http.response.body', 'body': b''})
             return
@@ -24,10 +31,13 @@ async def check():
     def probe(port):
         with build_opener(ProxyHandler({})).open(f'http://127.0.0.1:{port}/api/health', timeout=3) as response:
             data = json.load(response)
-        if not data['success'] or not data['desktop_ready'] or (sandbox and os.getenv('ZH_TEST_FAIL') == 'health'):
+        required = ('success', 'desktop_ready', 'upgrade_probe', 'sync_integrated')
+        if any(data.get(field) is not True for field in required) or (sandbox and os.getenv('ZH_TEST_FAIL') == 'health'):
             raise RuntimeError('新版本服务健康检查未通过')
-        with get_db() as db:
-            if db.execute('pragma quick_check').fetchone()[0] != 'ok':
+        with closing(sqlite3.connect(DB_PATH.as_uri() + '?mode=ro', uri=True)) as db:
+            if not SCHEMA == SCHEMA_VERSION == db.execute('pragma user_version').fetchone()[0]:
+                raise RuntimeError('新版数据库版本不兼容')
+            if db.execute('pragma quick_check').fetchall() != [('ok',)] or db.execute('pragma foreign_key_check').fetchone():
                 raise RuntimeError('新版数据库完整性检查失败')
 
     with socket.socket() as sock:
