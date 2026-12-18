@@ -22,7 +22,27 @@ const totalDay=computed(()=>runs.value.reduce((n,r)=>n+duration(r,clock.value,da
 const dailyTasks=computed(()=>tasks.value.filter(t=>(t.completed&&localDay(t.completed)===day.value)||runs.value.some(r=>r.task===t.id&&duration(r,clock.value,day.value)>0)))
 const linked=computed(()=>props.notes.filter(n=>dailyTasks.value.some(t=>t.note===n.id)||localDay(n.created)===day.value))
 let anchor,at,interval,reading=false,sequence=0
-function loadReview(){body.value=reviews.value.find(d=>d.day===day.value)?.body||'';dirty.value=false}
+const reviewBase=ref('')
+const latestReview=computed(()=>reviews.value.find(d=>d.day===day.value)?.body||'')
+const conflict=computed(()=>dirty.value && reviewBase.value!==latestReview.value && body.value!==latestReview.value)
+function loadReview(){
+  reviewBase.value=body.value=latestReview.value
+  dirty.value=false
+}
+function mergeReview(){
+  if(!conflict.value || busy.value)return
+  const next=latestReview.value
+  body.value=[next,body.value].filter(Boolean).join('\n\n')
+  reviewBase.value=next
+  error.value='已合并到草稿，请检查后保存。'
+}
+function acceptRemote(){
+  if(!busy.value && confirm('放弃本机未保存的回顾，载入同步后的正文？')){
+    loadReview()
+    error.value=''
+  }
+}
+let pendingRead=false
 async function act(op='read',args={}){
  if(busy.value||(op==='read'&&reading))return false
  if(!native){error.value='此工作区使用 Android 本机资料库，请在测试 APK 中打开。';return false}
@@ -31,13 +51,26 @@ async function act(op='read',args={}){
  try{
    const s=await vault.desk({op,...args});if(request!==sequence)return false;rows.value=s.rows;allowed.value=s.notifications
    anchor={wall:s.wall,elapsed:s.elapsed,boot:s.boot,device:s.device};at=performance.now();clock.value=anchor
-   if(!loaded.value){loadReview();loaded.value=true}
+   if(!dirty.value || op==='review')loadReview()
+   else if(body.value===latestReview.value)reviewBase.value=latestReview.value
+   loaded.value=true
    if(op!=='read'){error.value='';emit('changed',op)}
    if(s.due)error.value='任务或计时已到提醒时间'
    return true
- }catch(e){error.value=e.message;return false}finally{if(op==='read')reading=false;else busy.value=false}
+ }catch(e){
+   error.value=e.message
+   if(op==='review') pendingRead=true
+   return false
+ }finally{
+   if(op==='read')reading=false;else busy.value=false
+   if(pendingRead && !reading && !busy.value){pendingRead=false;refresh()}
+ }
 }
-function refresh(){if(!document.hidden)act()}
+function refresh(){
+  if(document.hidden)return
+  if(reading || busy.value)pendingRead=true
+  else void act()
+}
 onMounted(()=>{act();document.addEventListener('visibilitychange',refresh);interval=setInterval(()=>{
  if(!anchor||document.hidden)return
  const delta=performance.now()-at;clock.value={...anchor,wall:anchor.wall+delta,elapsed:anchor.elapsed+delta}
@@ -51,7 +84,10 @@ function toggle(t){details.value=details.value===t.id?'':t.id;timerMode.value='�
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 const start=t=>act('start',{id:t.id,target:timerMode.value==='倒计时'?Math.round(minutes.value*60000):0,policy:policy.value})
 function changeDay(v){if(busy.value||!v)return;if(dirty.value&&!confirm('放弃未保存的回顾修改？'))return;day.value=v;loadReview()}
-async function saveReview(){if(await act('review',{day:day.value,body:body.value}))dirty.value=false}
+async function saveReview(){
+  if(conflict.value || !dirty.value || busy.value)return
+  await act('review',{day:day.value,body:body.value,expectedBody:body.value===latestReview.value ? latestReview.value : reviewBase.value})
+}
 function noteFor(t){return props.notes.find(n=>n.id===t.note)}
 function removeTask(t){if(window.confirm('移入任务回收站？活动计时将结束。'))act('delete',{id:t.id})}
 function offer(){
@@ -87,11 +123,21 @@ defineExpose({leave,refresh,isEditing})
 <small v-for="r in runs.filter(r=>r.task===t.id).reverse()" :key="r.id">{{stamp(r.created)}} — {{r.ended?stamp(r.ended):'执行中'}} · {{clockText(duration(r,clock))}}</small></div></template></section></template>
 <template v-else><label>回顾日期<input type="date" :disabled="busy" :value="day" @change="changeDay($event.target.value);$event.target.value=day"></label>
 <div class="review-summary"><strong>{{clockText(totalDay)}}</strong><small>当天有效用时 · 完成 {{tasks.filter(t=>t.completed&&localDay(t.completed)===day).length}} 项</small></div>
+<section v-if="conflict" class="review-change">
+  <strong role="status">当天回顾已在其他设备更新</strong>
+  <p>{{ latestReview || '同步后的正文为空' }}</p>
+  <div class="desk-tools">
+    <button :disabled="busy" @click="mergeReview">合并到草稿</button>
+    <button :disabled="busy" @click="acceptRemote">载入同步版</button>
+  </div>
+</section>
 <label>回顾正文<textarea v-model="body" rows="8" :disabled="busy||!loaded" @input="dirty=true" placeholder="今天有什么值得记下？"/></label>
-<div class="desk-tools"><button :disabled="busy||!loaded" @click="body+=(body?'\n\n':'')+'今日进展\n\n遇到的问题\n\n明日计划\n';dirty=true">插入模板</button><button class="primary" :disabled="busy||!dirty" @click="saveReview">保存回顾</button></div>
+<div class="desk-tools"><button :disabled="busy||!loaded" @click="body+=(body?'\n\n':'')+'今日进展\n\n遇到的问题\n\n明日计划\n';dirty=true">插入模板</button><button class="primary" :disabled="busy||!dirty||conflict" @click="saveReview">保存回顾</button></div>
 <h3>当天任务</h3><p v-for="t in dailyTasks">{{t.title}}</p><small v-if="!dailyTasks.length">当天没有执行或完成的任务。</small>
 <h3>相关笔记</h3><button v-for="n in linked" @click="emit('read',n)">{{n.title||n.body.slice(0,28)}}</button><small v-if="!linked.length">暂无相关笔记。</small>
 <h3>历史回顾</h3><button :disabled="busy" v-for="r in reviews" @click="changeDay(r.day)">{{r.day}}</button></template></div></template>
 <style scoped>
+.review-change{padding-inline-start:12px;border-inline-start:3px solid var(--accent)}
+.review-change p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
 .desk{display:grid;gap:14px;align-content:start}.desk h2,.desk h3{margin:0}.desk-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}.desk-tools>select{width:auto;flex:1;min-width:0}.desk fieldset{border:1px solid var(--edge);padding:12px;min-width:0}.desk label,.task-detail,.active-run,.review-summary{display:grid;gap:8px}.active-run,.review-summary{padding:16px;background:var(--wash);border-inline-start:3px solid var(--accent)}output,.review-summary strong{font-size:28px;font-variant-numeric:tabular-nums}.task-row{display:grid;gap:6px;justify-items:start;padding:10px 0;border-bottom:1px solid var(--edge)}.task-title{border:0;background:none;text-align:left;font-weight:650;padding-inline:0;overflow-wrap:anywhere}.task-detail,progress{width:100%}progress{accent-color:var(--accent)}.desk textarea{min-height:10em}
 </style>
