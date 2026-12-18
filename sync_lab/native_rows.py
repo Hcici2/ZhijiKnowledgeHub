@@ -112,6 +112,14 @@ def note_uid(db,key):
     r=db.execute("SELECT uid FROM sync_ids WHERE local=?",(key,)).fetchone()
     return r[0] if r else ""
 
+def validate_storage(root, db):
+    """Reject unsupported existing storage before enabling a sync library."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attachment_storage'").fetchone():
+        originals(Path(root), db)
+    elif not (Path(root) / "attachments").resolve().is_relative_to(Path(root).resolve()):
+        raise ValueError("附件目录超出资料库范围，请先移回资料库内再开启同步")
+
+
 def originals(root,db):
     r=db.execute("SELECT path FROM attachment_storage WHERE id=1").fetchone()
     path=(Path(r[0]) if r else root/"attachments").resolve()

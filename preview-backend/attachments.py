@@ -279,6 +279,9 @@ def attachment_router(get_db, require_session, data_dir, db_path):
                 destination = requested.resolve()
             except (OSError, ValueError, RuntimeError) as error:
                 raise HTTPException(400, '无法访问这个文件夹，请检查路径和权限。') from error
+            if (not destination.is_relative_to(data_dir.resolve()) and
+                    conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_changes'").fetchone()):
+                raise HTTPException(409, '此资料库已启用设备同步。请选择资料库内的附件文件夹，或使用默认目录。原件未移动。')
             in_place = destination == current
             rows = conn.execute('SELECT id, name FROM attachments').fetchall()
             created = []
