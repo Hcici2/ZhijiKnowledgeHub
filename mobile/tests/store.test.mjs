@@ -37,3 +37,32 @@ test('组合检索支持标题、正文、分类、标签、全半角与大小�
   assert.equal(selectNotes([n],'','生活','','标题').length,0)
   assert.equal(selectNotes([{...n,deleted:1}],'','','','标题').length,0)
 })
+
+test('S17 重导已有附件的旧 JSON 比较内容，拒绝改动、丢失和未知的引用',()=>{
+  const [n]=validate([old],true)
+  n.files=[{id:'x',name:'阅读.pdf',hash:'f'.repeat(64)}]
+  const copy=JSON.parse(JSON.stringify(n))
+  assert.deepEqual(importNew([n],[copy]),[])
+  assert.deepEqual(importNew([n],[{...n,files:[{hash:n.files[0].hash,name:'阅读.pdf',id:'x'}]}]),[])
+  const legacy={...n,files:[{id:'x',name:'demo'}]}
+  assert.deepEqual(importNew([legacy],[structuredClone(legacy)]),[])
+  for(const files of [[],null,[{...n.files[0],hash:'0'.repeat(64)}],[{...n.files[0],unknown:1}]])
+    assert.throws(()=>importNew([n],[{...copy,files}]),/不同版本/)
+  assert.throws(()=>importNew([],[legacy]),/附件/)
+  assert.throws(()=>importNew([],[copy]),/附件/)
+})
+
+test('S17 常用搜索兼容电脑 keyword 和旧 query，保留手机排序并拒绝不支持的范围',async()=>{
+  const { sharedFilter }=await import('../store.js')
+  assert.deepEqual(sharedFilter({view:'library',keyword:'ＡＢＣ 花园',category:'学习',tag:'观察',date_from:null}),
+    {query:'ＡＢＣ 花园',category:'学习',tag:'观察'})
+  assert.deepEqual(sharedFilter({query:'旧搜索',category:'全部'}),{query:'旧搜索',category:'',tag:''})
+  assert.deepEqual(sharedFilter({keyword:'',query:'不能残留',tag:'植物'}),{query:'',category:'',tag:'植物'})
+  for(const bad of [{view:'pinned'},{view:'recent'},{view:'inbox'},{view:'web'},{date_from:'2026-11-01'},{date_to:'2026-11-01'},{tag:[]},{tag:'植物 观察'},{order:'oldest'}])
+    assert.throws(()=>sharedFilter(bad),/未更改/)
+  const a={...old,title:'ＡＢＣ春日',id:'a',created:1,updated:9}
+  const b={...a,id:'b',created:2,updated:10}
+  const {query,category,tag}=sharedFilter({keyword:'abc 花园',category:'学习',tag:'观察'})
+  assert.deepEqual(selectNotes([a,b],query,category,tag,'最近修改'),[b,a])
+  assert.deepEqual(selectNotes([a,b],query,category,tag,'最早创建'),[a,b])
+})

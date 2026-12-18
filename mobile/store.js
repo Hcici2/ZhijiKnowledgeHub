@@ -7,6 +7,17 @@ export const vault=bridge
 const webKey = 'zhiji-browser-library-v1'
 export const tagList = text => [...new Set(text.split(/[,，、;；\s]+/u).filter(Boolean))]
 const fold = text => text.normalize('NFKC').toLocaleLowerCase().trim()
+// The Windows saved_searches schema stores keyword, not the old mobile query.
+// Date, view-specific predicates and desktop sort keys have no mobile equivalent.
+export function sharedFilter(value) {
+  const { keyword, query, category = '', tag = '' } = value
+  const term = keyword ?? query ?? ''
+  if ((value.view && value.view !== 'library') || value.date_from || value.date_to || value.order ||
+      [term,category,tag].some(field => typeof field !== 'string') ||
+      (tag && tagList(tag)[0] !== tag))
+    throw new Error('此筛选含手机不支持的条件，请在电脑查看。当前筛选未更改。')
+  return {query:term, category:category === '全部' ? '' : category, tag}
+}
 export function selectNotes(notes, query, category, tag, order) {
   const terms = fold(query).split(/\s+/).filter(Boolean)
   return notes.filter(n => !n.deleted && (!category || category === n.category) &&
@@ -40,8 +51,15 @@ export function importNew(current, incoming) {
   const byId = new Map(current.map(n => [n.id,n]))
   return validate(incoming).filter(n => {
     const old = byId.get(n.id)
-    if (!old) return true
-    if (Object.keys({...old,...n}).some(key => old[key] !== n[key]))
+    if (!old) {
+      // Native Vault.checkFiles verifies every referenced original in the write
+      // transaction. A browser preview cannot restore files from metadata alone.
+      if ('files' in n && (!Array.isArray(n.files) || n.files.some(f => !native ||
+        typeof f?.name !== 'string' || !f.name || typeof f.hash !== 'string' || !/^[0-9a-f]{64}$/.test(f.hash))))
+        throw new Error('附件引用无法核验，请使用手机完整备份恢复。')
+      return true
+    }
+    if (!sameData(old,n))
       throw new Error('同一笔记已有不同版本，已取消整批导入，原资料保留。')
     return false
   })

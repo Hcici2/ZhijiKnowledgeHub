@@ -42,7 +42,11 @@ try {
     const methods=['read','desk','lockSetting','write']
     window.Capacitor={PluginHeaders:[{name:'KnowledgeStore',methods:methods.map(name=>({name,rtype:'promise'}))}],
       nativePromise:async(_,name,data)=>{
-        if(name==='read')return {migrated:true,version:'0.1.4-test',build:5,notes:[{id:'sample',title:'本周阅读摘记',body:'关于时间的观察',tags:'',category:'学习',created:now,updated:now}]}
+        if(name==='read')return {migrated:true,shared:[
+          {id:'a',kind:'setting',value:{name:'电脑多词',view:'library',keyword:'阅读 时间',tag:'研究',category:'学习'}},
+          {id:'b',kind:'setting',value:{name:'单词',view:'library',keyword:'观察'}},
+          {id:'c',kind:'setting',value:{name:'近一周',view:'recent'}}
+        ],version:'0.1.4-test',build:5,notes:[{id:'sample',title:'本周阅读摘记',body:'关于时间的观察',tags:'研究',category:'学习',created:now,updated:now}]}
         if(name==='write'){await new Promise(resolve=>window.finishWrite=resolve);return {notes:data.notes}}
         if(name==='lockSetting')return {enabled:false}
         if(data.op==='review'){
@@ -111,6 +115,28 @@ try {
   assert.equal(await review.inputValue(),'保存期间修改\n\n'+original)
   console.log('PASS S15 clean refresh, dirty comparison, navigation cancel, failed save, remote write during save and merge')
   await snap('review-390.png')
+  await page.getByRole('button',{name:'知识库',exact:true}).click()
+  await page.getByRole('button',{name:/筛选与排序/}).click()
+  const shared=page.getByLabel('已同步筛选')
+  const search=page.getByLabel('搜索笔记')
+  await page.getByLabel('排序',{exact:true}).selectOption('最早创建')
+  await shared.selectOption('a')
+  assert.equal(await search.inputValue(),'阅读 时间')
+  assert.equal(await page.getByLabel('标签',{exact:true}).inputValue(),'研究')
+  assert.equal(await page.locator('.entry').count(),1)
+  await shared.selectOption('c')
+  await page.getByText(/未更改/).waitFor()
+  assert.equal(await search.inputValue(),'阅读 时间')
+  assert.equal(await page.getByLabel('标签',{exact:true}).inputValue(),'研究')
+  await shared.selectOption('b')
+  assert.equal(await page.getByLabel('标签',{exact:true}).inputValue(),'')
+  assert.equal(await page.getByLabel('分类',{exact:true}).inputValue(),'')
+  assert.equal(await page.getByLabel('排序',{exact:true}).inputValue(),'最早创建')
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+  await snap('shared-search-390.png')
+  await page.getByRole('button',{name:'清除关键词'}).click()
+  await page.getByRole('button',{name:/筛选与排序/}).click()
+  console.log('PASS S17 synced filters, unsupported view notice, cleared stale tag and local sorting')
   await page.getByRole('button',{name:'知识库',exact:true}).click()
   await page.getByRole('button',{name:'新建笔记'}).click()
   await page.getByLabel('正文',{exact:true}).fill('持久化期间保护这份草稿')

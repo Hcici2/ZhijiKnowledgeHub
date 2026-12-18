@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,native } from './store.js'
+import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,sharedFilter,native } from './store.js'
 import { changedLines } from './deskTime.js'
 import { draftKey, useNoteDraft } from './noteDraft.js'
 import { createSyncCoordinator } from './syncCoordinator.js'
@@ -99,9 +99,20 @@ const sharedTemplates=computed(()=>shared.value.filter(s=>s.kind==='template'&&!
   id:s.id,name:String(s.value.name),content:String(s.value.content||''),category:String(s.value.category||''),
   tags:Array.isArray(s.value.tags)?s.value.tags.join('，'):String(s.value.tags||'')
 })))
-const sharedSearches=computed(()=>shared.value.filter(s=>s.kind==='setting'&&!s.deleted&&s.value?.name).map(s=>({
-  id:s.id,name:String(s.value.name),query:String(s.value.query||''),category:String(s.value.category||'')
-})))
+const sharedSearches=computed(()=>shared.value.filter(s=>s.kind==='setting'&&!s.deleted&&s.value?.name))
+function useSharedSearch(event) {
+  const select=event.target
+  const saved=sharedSearches.value.find(s=>String(s.id)===select.value)
+  select.value=''
+  if (!saved) return
+  try {
+    const next=sharedFilter(saved.value)
+    query.value=next.query
+    category.value=next.category
+    tag.value=next.tag
+    message.value='已按手机搜索规则应用，保留当前排序。'
+  } catch (e) {message.value=e.message}
+}
 const categories=computed(()=>[...new Set([...active.value.map(n=>n.category).filter(Boolean),...sharedCategories.value])].sort())
 const tags=computed(()=>[...new Set(active.value.flatMap(n=>tagList(n.tags)))].sort())
 const results=computed(()=>selectNotes(notes.value,query.value,category.value,tag.value,order.value))
@@ -237,7 +248,21 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <form role="search" @submit.prevent="submitSearch"><input ref="searchInput" type="search" enterkeyhint="search" placeholder="搜索笔记、分类或标签" aria-label="搜索笔记" :value="query" @input="query=$event.target.value" @compositionend="query=$event.target.value" @search="query=$event.target.value">
 <button v-if="query" type="button" aria-label="清除关键词" @click="query='';searchInput.focus()">清除</button><button>搜索</button></form>
 <div class="summary"><span aria-live="polite">{{results.length}} 条笔记</span><button :aria-expanded="filters" @click="filters=!filters">筛选与排序{{category||tag?' · 已筛选':''}}</button></div>
-<div v-if="filters" class="fields"><label>分类<select v-model="category"><option value="">全部分类</option><option v-for="c in categories">{{c}}</option></select></label><label>标签<select v-model="tag"><option value="">全部标签</option><option v-for="t in tags">{{t}}</option></select></label><label>排序<select v-model="order"><option>最近修改</option><option>最早创建</option><option>标题</option></select></label><div v-if="sharedSearches.length"><small>已同步筛选：</small><button v-for="s in sharedSearches" :key="s.id" type="button" @click="query=s.query;category=s.category">{{s.name}}</button></div></div>
+<div v-if="filters" class="fields" :class="{paired:sharedSearches.length}">
+  <label>分类<select aria-label="分类" v-model="category"><option value="">全部分类</option>
+    <option v-if="category&&!categories.includes(category)" :value="category">{{category}}</option>
+    <option v-for="c in categories" :key="c">{{c}}</option>
+  </select></label>
+  <label>标签<select aria-label="标签" v-model="tag"><option value="">全部标签</option>
+    <option v-if="tag&&!tags.includes(tag)" :value="tag">{{tag}}</option>
+    <option v-for="t in tags" :key="t">{{t}}</option>
+  </select></label>
+  <label>排序<select aria-label="排序" v-model="order"><option>最近修改</option><option>最早创建</option><option>标题</option></select></label>
+  <label v-if="sharedSearches.length">已同步筛选<select @change="useSharedSearch">
+    <option value="">选择筛选</option>
+    <option v-for="s in sharedSearches" :key="s.id" :value="s.id">{{s.value.name}}</option>
+  </select></label>
+</div>
 </template></header>
 <div v-if="message" class="message" role="status">{{message}}</div>
 <section class="scroll" :key="page" :class="{writing:!!draft}">
