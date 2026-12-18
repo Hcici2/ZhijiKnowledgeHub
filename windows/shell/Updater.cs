@@ -19,6 +19,11 @@ internal sealed class ReleaseInfo {
 }
 internal sealed class Updater {
     internal const string Feed="https://github.com/Hcici2/ZhijiKnowledgeHub/releases/latest/download/";
+    internal static bool OnlineEnabled { get { return !Product.IsolatedOnly; } }
+    static void RequireSource(string offline) {
+        if(!OnlineEnabled && String.IsNullOrEmpty(offline))
+            throw new InvalidOperationException("隔离候选版仅接受测试证书签名的离线更新。");
+    }
     internal const string Package="Zhiji-Setup-x64.exe";
     // The framework compiler targets legacy defaults. GitHub Releases requires modern TLS.
     static Updater(){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
@@ -69,6 +74,8 @@ internal sealed class Updater {
         }
     }
     internal async Task Check(string offline) {
+        release=null;
+        RequireSource(offline);
         byte[] bytes;
         if(offline!=null) bytes=File.ReadAllBytes(offline);
         else {
@@ -94,6 +101,7 @@ internal sealed class Updater {
         }
     }
     internal async Task Download(string offline,Action<long> progress) {
+        RequireSource(offline);
         var r=release;if(r==null)throw new InvalidOperationException("请先检查版本");
         string tmp=Path.Combine(cache,"download.partial");
         try {

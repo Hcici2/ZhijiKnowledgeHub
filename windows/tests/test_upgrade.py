@@ -73,7 +73,8 @@ def run(out):
             assert before==snapshot()
             print('PASS original program and data after',injection,flush=True)
         pin=sha256((out/'test.cer').read_bytes()).hexdigest()
-        product=root/'Product.cs';product.write_text('internal class Product{internal const string Version="0.3.0", Pin="'+pin+'";}')
+        # Feed simulation only. No installer is built from these test constants.
+        product=root/'Product.cs';product.write_text('internal class Product{internal const bool IsolatedOnly=false;internal const string Version="0.3.0", Pin="'+pin+'";}')
         test=root/'verify.exe'
         subprocess.run([str(Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),'/nologo','/r:System.Security.dll','/r:System.Net.Http.dll','/r:System.Web.Extensions.dll','/out:'+str(test),str(product),str(here/'shell/Updater.cs'),str(here/'tests/VerifyTest.cs')],check=True)
         from https_fixture import release_server
