@@ -1,0 +1,14 @@
+{
+  "startLocal": "2030-01-02T10:00:00",
+  "windowsSeconds": [[0,120],[140,150]],
+  "phone": {
+    "id": "5a1d1ce1-cc91-43ec-aa1e-5d6d50ec73c9",
+    "kind": "run",
+    "intervals": [
+      {"id":"bb70a0ca-fcb5-4627-9bba-e43739a40575","work":true, "start":300000,"end":330000,"duration":30000},
+      {"id":"ea46c2c3-7249-45b2-85f3-cd8561c47bf4","work":false,"start":330000,"end":390000,"duration":60000},
+      {"id":"91fdf016-bc5d-4454-ad92-0616d26d4865","work":true, "start":390000,"end":460000,"duration":70000}
+    ]
+  },
+  "expectedSeconds": 230
+}

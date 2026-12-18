@@ -219,3 +219,83 @@ class TimerSync(unittest.TestCase):
             native_rows.drain(self.root,db)
             self.assertEqual(db.execute("SELECT count(*) FROM sync_obj WHERE kind='run'").fetchone()[0],2)
             self.assertEqual(db.execute("SELECT count(*) FROM sync_obj_pending").fetchone()[0],0)
+
+    def tally(self, db, days=0):
+        day = datetime.date.fromtimestamp(self.T) + datetime.timedelta(days=days)
+        return stats(db, day, self.T+90000)
+
+    def test_mixed_executors_share_contract_and_correct_accepted_head(self):
+        fixture = Path(__file__).resolve().parents[1] / "mobile/tests/timer-contract.json"
+        sample = json.loads(fixture.read_text(encoding="utf8"))
+        self.assertEqual(datetime.datetime.fromisoformat(sample["startLocal"]).timestamp(), self.T)
+        with transaction(self.path) as db:
+            for start,end in sample["windowsSeconds"]:
+                self.action(db,"start",start)
+                self.action(db,"stop",end)
+            self.assertEqual(self.tally(db)["day"],130)
+            native_rows.drain(self.root,db)
+            self.assertEqual(self.tally(db)["day"],130)
+            run=sample["phone"]
+            run.update(task=self.uid, worked=2000000)  # cached aggregate must not be trusted
+            for span in run["intervals"]:
+                span["start"] += self.T*1000
+                span["end"] += self.T*1000
+            op=guid()
+            ack=self.send(db,run,0,op)
+            self.assertFalse(ack["conflict"])
+            self.assertEqual(ack,self.send(db,run,0,op))
+            total=self.tally(db)
+            for key in ("day","week","month"):
+                self.assertEqual(total[key],sample["expectedSeconds"])
+            self.assertEqual(total["items"],[dict(task_id=self.tid,title="任务",record_id=self.note,seconds=230)])
+            self.assertEqual(db.execute("SELECT count(*) FROM timer_run").fetchone()[0],2)
+            # Later revision replaces prior intervals; interval UUIDs survive replay.
+            run["intervals"][-1].update(end=(self.T+410)*1000,duration=20000)
+            ack=self.send(db,run,ack["seq"])
+            self.assertFalse(ack["conflict"])
+            self.assertEqual(self.tally(db)["day"],180)
+            self.send(db,dict(run,id=guid()),0)
+            self.assertEqual(self.tally(db)["day"],180)
+
+    def test_midnight_pause_and_local_handoff(self):
+        anchor=int(datetime.datetime(2030,1,3).timestamp()*1000)
+        run=dict(id=guid(),kind="run",task=self.uid,intervals=[
+            dict(id=guid(),start=anchor-3500,end=anchor+4100,duration=7600,work=True),
+            dict(id=guid(),start=anchor+4100,end=anchor+5100,duration=1000,work=False)])
+        with transaction(self.path) as db:
+            self.send(db,run,0)
+            self.assertEqual(self.tally(db)["day"],3)
+            self.assertEqual(self.tally(db,1)["day"],4)
+            self.action(db,"start",14*3600+6)
+            self.action(db,"stop",14*3600+16)
+            self.assertEqual(self.tally(db,1)["day"],14)
+            native_rows.drain(self.root,db)
+            self.assertEqual(self.tally(db,1)["day"],14)
+
+    def test_overlap_pending_not_counted_and_resolution_does_not_double_count(self):
+        with transaction(self.path) as db:
+            self.action(db,"start",0)
+            self.action(db,"stop",120)
+            native_rows.drain(self.root,db)
+            window=lambda a,b:dict(id=guid(),start=(self.T+a)*1000,end=(self.T+b)*1000,work=True)
+            for mode,expected in (("keep_current",120),("custom_intervals",150),("keep_both",180)):
+                run=dict(id=guid(),kind="run",task=self.uid,intervals=[window(20,180)])
+                before=self.tally(db)["day"]
+                ack=self.send(db,run,0)
+                self.assertTrue(ack["conflict"])
+                self.assertEqual(self.tally(db)["day"],before)
+                conflicts.handle(db,"phone",dict(id=ack["op"],choice=mode,version=0,intervals=[window(120,150)]))
+                self.assertEqual(self.tally(db)["day"],expected)
+
+    def test_server_rejects_local_run_pending_windows_decision(self):
+        with transaction(self.path) as db:
+            run=dict(id=guid(),kind="run",task=self.uid,intervals=[
+                dict(id=guid(),start=self.T*1000,end=(self.T+30)*1000,duration=30000,work=True)])
+            self.send(db,run,0)
+            self.action(db,"start",20)
+            self.action(db,"stop",60)
+            native_rows.drain(self.root,db)
+            key=db.execute("SELECT op FROM sync_obj_pending WHERE closed=0").fetchone()[0]
+            self.assertEqual(self.tally(db)["day"],30)
+            conflicts.handle(db,"windows",dict(id=key,choice="keep_current",version=0),admin=True)
+            self.assertEqual(self.tally(db)["day"],30)
