@@ -174,6 +174,27 @@ try {
     await page.emulateMedia({colorScheme:'dark'})
     await page.screenshot({path:resolve(process.env.ZHIJI_SCREENSHOTS,'dark-390.png')})
   }
+  const article='春'.repeat(5000)+'🌸ＡＢＣ本末'+ '冬'.repeat(500)
+  await page.getByRole('button',{name:'新建笔记'}).click()
+  await body.fill(article)
+  await save.click()
+  await page.getByRole('heading',{name:'阅读',exact:true}).waitFor()
+  assert.equal(await page.locator('article .body').textContent(),article)
+  await page.getByLabel('返回').click()
+  const first=page.locator('.entry').first()
+  for(const selector of ['span','strong']){
+    const length=Array.from(await first.locator(selector).textContent()).length
+    console.log('S18',selector,'Unicode code points in DOM:',length)
+    assert.ok(length<=182)
+  }
+  await search.fill('abc 本末')
+  assert.equal(await page.locator('.entry').count(),1)
+  assert.equal(await first.locator('span mark').first().textContent(),'ＡＢＣ本末')
+  assert.match(await first.locator('span').textContent(),/🌸ＡＢＣ本末/)
+  assert.ok(Array.from(await first.locator('span').textContent()).length<=182)
+  await first.click()
+  assert.equal(await page.locator('article .body').textContent(),article)
+  console.log('PASS S18 bounded DOM, normalized highlight near end and unchanged full article')
   console.log('PASS draft survives reload, cancel can be declined, save clears draft')
 } finally {
   await browser?.close()
