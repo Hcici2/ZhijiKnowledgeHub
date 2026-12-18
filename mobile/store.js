@@ -29,6 +29,13 @@ export function validate(rows, legacy = false) {
     return n
   })
 }
+export function sameData(a, b) {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(k =>
+    Object.prototype.hasOwnProperty.call(b,k) && sameData(a[k], b[k]))
+}
 export function importNew(current, incoming) {
   const byId = new Map(current.map(n => [n.id,n]))
   return validate(incoming).filter(n => {
@@ -55,10 +62,15 @@ export async function openStore() {
 function webRead() {
   return { notes:JSON.parse(localStorage.getItem(webKey)), version:'浏览器预览', build:null }
 }
-export async function writeNotes(rows) {
+export async function writeNotes(rows, expectedNote) {
   const notes = validate(rows)
-  if (native) return bridge.write({ notes })
+  const bases = Array.isArray(expectedNote) ? expectedNote : [expectedNote]
+  if (bases.length !== notes.length || bases.some((base,i) => base !== null && base?.id !== notes[i].id))
+    throw new Error('缺少要保存的笔记基线，已保留原资料。')
+  if (native) return bridge.write(Array.isArray(expectedNote) ? { notes, expectedNotes:bases } : { notes, expectedNote })
   const all = new Map(webRead().notes.map(n => [n.id,n]))
+  if (notes.some((n,i) => !sameData(all.get(n.id) ?? null, bases[i])))
+    throw new Error('笔记已更新，请保留草稿并另存副本')
   notes.forEach(n => all.set(n.id,n))
   localStorage.setItem(webKey,JSON.stringify([...all.values()]))
   return webRead()

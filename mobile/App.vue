@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,native } from './store.js'
 import { changedLines } from './deskTime.js'
+import { draftKey, useNoteDraft } from './noteDraft.js'
 import { createSyncCoordinator } from './syncCoordinator.js'
 import SyncCenter from "./SyncCenter.vue"
 import TimeDesk from './TimeDesk.vue'
@@ -10,19 +11,19 @@ import MatchText from './MatchText.vue'
 import { vault } from './store.js'
 import './mobile.css'
 
-const notes=ref([]), shared=ref([]), page=ref('知识库'), current=ref(''), draft=ref(null)
+const notes=ref([]), shared=ref([]), page=ref('知识库'), current=ref('')
 const query=ref(''), category=ref(''), tag=ref(''), order=ref('最近修改'), filters=ref(false)
 const version=ref(''), ready=ref(false), busy=ref(false), message=ref(''), searchInput=ref(null)
 const term=ref(''), replacement=ref(''), kind=ref('分类')
-const writer=ref(null), draftState=ref(''), revisions=ref([]), revision=ref(null), locked=ref(false)
+const writer=ref(null), revisions=ref([]), revision=ref(null), locked=ref(false)
 async function documents(op,extra={}){
   await run(async()=>{
-    const raw=localStorage.getItem(draftKey)||''
+    const raw=['backup','restore'].includes(op) ? localStorage.getItem(draftKey)||'' : ''
     const state=await vault.choose({op,id:current.value,draft:raw,...extra})
     notes.value=state.notes
-    if(state.draft){localStorage.setItem(draftKey,state.draft);await vault.draftReceived({draft:state.draft})}
+    if(state.draft && op==='restore')await restoreDraft(state.draft)
     if(op==='attach'||op==='restore')notifyDataChanged('attachment')
-    message.value=op==='restore'?'资料已合并恢复':op==='backup'?'完整备份已导出':op==='attach'?'已添加附件':'附件已导出'
+    if(!state.draft || op!=='restore')message.value=op==='restore'?'资料已合并恢复':op==='backup'?'完整备份已导出':op==='attach'?'已添加附件':'附件已导出'
   })
 }
 function historyView(){run(async()=>{
@@ -89,7 +90,7 @@ async function secureArchive(op){
  const secret=password.value;password.value=''
  await documents(op,{password:secret})
 }
-const draftKey='zhiji-mobile:draft:v1'
+const { draft, draftState, begin, recover, discard, commit } = useNoteDraft({ message })
 const note=computed(()=>notes.value.find(n=>n.id===current.value))
 const active=computed(()=>notes.value.filter(n=>!n.deleted))
 const trash=computed(()=>notes.value.filter(n=>n.deleted).sort((a,b)=>b.deleted-a.deleted))
@@ -107,21 +108,42 @@ const results=computed(()=>selectNotes(notes.value,query.value,category.value,ta
 const heading=computed(()=>page.value==='知识库'?'我的知识库':page.value)
 const date=t=>new Date(t).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})
 const fullDate=t=>new Date(t).toLocaleString('zh-CN')
-function go(to){if(page.value!==to && deskPage.value && !deskPage.value.leave())return;taskNote.value='';page.value=to;message.value=''}
-function clear(){query.value='';tag.value='';category.value=''}
-function read(n){go('阅读');if(page.value==='阅读')current.value=n.id}
-function edit(n){
-  draftState.value='';const now=Date.now()
-  draft.value=n?{...n}:{id:crypto.randomUUID(),created:now,updated:now,deleted:0,title:'',body:'',category:'',tags:''}
-  go(n?'编辑笔记':'新建笔记')
+function go(to) {
+  if (page.value !== to) {
+    if (deskPage.value && !deskPage.value.leave()) return false
+    if (draft.value && (busy.value || !discard())) return false
+  }
+  taskNote.value=''
+  page.value=to
+  message.value=''
+  return true
 }
-watch(draft,(v,old)=>{
-  if(v && v===old) try{localStorage.setItem(draftKey,JSON.stringify(v));draftState.value='草稿已暂存'}catch{draftState.value='暂存失败';message.value='草稿暂存失败，请保存后退出'}
-},{deep:true,flush:'sync'})
-function cancel(){
-  if(localStorage.getItem(draftKey) && !confirm('放弃未保存的修改？'))return
-  localStorage.removeItem(draftKey);draft.value=null;go(note.value?'阅读':'知识库')
-  if(native)void syncCoordinator.notifyDraftClosed()
+function clear(){query.value='';tag.value='';category.value=''}
+function read(n){if(go('阅读'))current.value=n.id}
+function edit(n) {
+  if (!ready.value || busy.value || draft.value || !go(n?'编辑笔记':'新建笔记')) return
+  begin(n)
+}
+async function restoreDraft(incoming) {
+  try {
+    let raw = localStorage.getItem(draftKey)
+    if (incoming && (!raw || raw === incoming)) {
+      localStorage.setItem(draftKey, incoming)
+      raw = incoming
+      await vault.draftReceived({draft:incoming})
+    }
+    if (recover(raw, notes.value)) {
+      const old = notes.value.find(n => n.id === draft.value.id)
+      current.value = old?.id || ''
+      page.value = old ? '编辑笔记' : '新建笔记'
+    }
+    if (incoming && raw !== incoming) message.value='已保留两份草稿。请先处理本机草稿，再重开应用恢复备份草稿。'
+  } catch {
+    message.value='草稿读取失败，原暂存内容未清除。请检查存储空间并重开应用。'
+  }
+}
+function cancel() {
+  if (go(note.value?'阅读':'知识库') && native) void syncCoordinator.notifyDraftClosed()
 }
 const syncPage=ref(null)
 function back(){
@@ -143,17 +165,8 @@ onMounted(async()=>{
     if(native){
       try{const timerState=await vault.desk({op:"read"});if(timerState.due)message.value="有任务或计时已到提醒时间，请在任务页查看。"}catch{message.value="任务提醒暂未刷新，可到任务页重试。"}
       locked.value=(await vault.lockSetting({})).enabled
-      if(state.draft){
-        const old=localStorage.getItem(draftKey)
-        if(!old || old===state.draft){localStorage.setItem(draftKey,state.draft);await vault.draftReceived({draft:state.draft})}
-      }
     }
-    const cached=JSON.parse(localStorage.getItem(draftKey)||'null')
-    if(cached){
-      const existing=notes.value.find(n=>n.id===cached.id)
-      edit(existing);Object.assign(draft.value,cached,{id:cached.id||draft.value.id})
-      message.value='已恢复上次草稿'
-    }
+    await restoreDraft(state.draft)
     ready.value=true
     if(native)void syncCoordinator.trigger({reason:'startup',manual:false})
   }catch(e){message.value='初始化失败，旧笔记已保留。'+e.message}
@@ -164,10 +177,22 @@ async function run(fn){
   busy.value=true;message.value=''
   try{await fn()}catch(e){message.value=e.message||'操作失败，请重试'}finally{busy.value=false}
 }
-async function persist(rows){const s=await writeNotes(rows);notes.value=s.notes;if(s.shared)shared.value=s.shared;notifyDataChanged('note')}
+async function persist(rows, expectedNote) {
+  if (!rows.length) return
+  if (expectedNote === undefined) {
+    const previous = new Map(notes.value.map(note => [note.id, note]))
+    expectedNote = rows.map(row => previous.get(row.id) ?? null)
+  }
+  const state = await writeNotes(rows,expectedNote)
+  notes.value = state.notes
+  if (state.shared) shared.value = state.shared
+  notifyDataChanged('note')
+}
 function save(){run(async()=>{
-  const n={...draft.value,updated:Date.now()}
-  await persist([n]);localStorage.removeItem(draftKey);draft.value=null;read(n)
+  const result=await commit(persist,notes.value)
+  if(!result)return
+  read(result.note)
+  if(!result.cleaned)message.value='笔记已保存，但旧草稿未能清理。请检查存储空间。'
   if(native)void syncCoordinator.notifyDraftClosed()
 })}
 function confirmDetach(file){

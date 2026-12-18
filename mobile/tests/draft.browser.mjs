@@ -24,9 +24,76 @@ let browser
 try {
   browser = await chromium.launch({ channel: 'msedge' })
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  page.setDefaultTimeout(4500)
+  const key = 'zhiji-mobile:draft:v1'
+  // Synthetic storage failures in the real mounted App + Writer. No user profile.
+  await page.addInitScript(key => {
+    for (const method of ['getItem','setItem','removeItem']) {
+      const original = Storage.prototype[method]
+      Storage.prototype[method] = function(k,...args) {
+        if (k===key && (window.fault===method || (method==='getItem' && sessionStorage.failRead)))
+          throw new DOMException('草稿存储已满', 'QuotaExceededError')
+        if (k==='zhiji-browser-library-v1' && window.fault==='save' && method==='setItem')
+          throw new Error('合成写入失败')
+        return original.call(this,k,...args)
+      }
+    }
+  },key)
   await page.goto('http://127.0.0.1:' + server.address().port)
   await page.getByText('新建笔记').click()
   const body = page.getByLabel('正文')
+  const save = page.getByRole('button',{name:'保存笔记'})
+  const fault = value => page.evaluate(value => { window.fault=value },value)
+  const back = accept => page.evaluate(accept => {
+    let prompts=0
+    const old=window.confirm
+    window.confirm=()=>{prompts++;return accept}
+    try { window.zhijiBack();return prompts } finally { window.confirm=old }
+  },accept)
+  // First keystroke fails. Declining the Android back action must keep the editor.
+  await fault('setItem')
+  await body.fill('只能保留在内存的修改')
+  await page.getByText('暂存失败',{exact:true}).waitFor()
+  assert.equal(await back(false),1)
+  assert.equal(await body.inputValue(),'只能保留在内存的修改')
+  await fault('save')
+  await save.click()
+  await page.getByText(/合成写入失败/).waitFor()
+  assert.equal(await back(false),1)
+  assert.equal(await body.inputValue(),'只能保留在内存的修改')
+  await fault('')
+  await body.fill('已暂存的版本')
+  await fault('setItem')
+  await body.fill('新修改未能暂存')
+  assert.equal(await back(false),1)
+  assert.equal(await body.inputValue(),'新修改未能暂存')
+  await fault('getItem')
+  assert.equal(await back(false),1)
+  await fault('removeItem')
+  assert.equal(await back(true),1)
+  assert.equal(await body.inputValue(),'新修改未能暂存')
+  await fault('')
+  assert.equal(await back(true),1)
+  await page.getByText('新建笔记').click()
+  assert.equal(await back(false),0)
+  await page.getByText('新建笔记').click()
+  await body.fill('冷启动缓存读取故障')
+  await page.evaluate(()=>{sessionStorage.failRead='1'})
+  await page.reload()
+  await page.getByText(/草稿读取失败/).waitFor()
+  await page.evaluate(()=>{delete sessionStorage.failRead})
+  await page.reload()
+  assert.equal(await body.inputValue(),'冷启动缓存读取故障')
+  await fault('removeItem')
+  await save.click()
+  await page.getByRole('heading',{name:'阅读',exact:true}).waitFor()
+  await page.getByText(/笔记已保存.*草稿/).waitFor()
+  await fault('')
+  await page.reload()
+  await page.getByRole('button',{name:/冷启动缓存读取故障/}).waitFor()
+  assert.equal(await body.count(),0)
+  await page.getByText('新建笔记').click()
+  console.log('PASS first-write quota, cache read/remove, failed save, Android back callback, confirmed discard and stale cache recovery')
   await body.fill('尚未保存的验收草稿')
   await page.reload()
   assert.equal(await body.inputValue(), '尚未保存的验收草稿')
