@@ -999,7 +999,10 @@ async function loadCalendarCounts() {
       calendarCounts.value = result.days
     }
   } catch {
-    if (request === latestCalendarRequest && calendarVisible.value) calendarError.value = true
+    if (request === latestCalendarRequest && calendarVisible.value) {
+      calendarError.value = true
+      return false
+    }
   } finally {
     if (request === latestCalendarRequest) calendarLoading.value = false
   }
@@ -1196,9 +1199,9 @@ async function loadDailyReview(day: string, silent = false) {
     }
   } catch {
     if (!silent && request === latestReviewRequest && authState.value === 'ready') dailyReviewError.value = '无法读取每日回顾。'
+    if (request === latestReviewRequest && authState.value === 'ready') return false
   } finally {
-    if (!silent && request === latestReviewRequest) dailyReviewLoading.value = false
-    return false
+    if (request === latestReviewRequest) dailyReviewLoading.value = false
   }
 }
 
@@ -1459,7 +1462,7 @@ function currentRecordParams() {
 let loadedTemporaryReading = false
 
 async function loadRecords(readingAnchor?: number, silent = false) {
-  if (calendarVisible.value) void loadCalendarCounts()
+  const counts = calendarVisible.value ? loadCalendarCounts() : undefined
   const request = ++latestRequest
   const prevListScroll = silent ? (recordScrollRegion.value?.scrollTop ?? null) : null
   const params = currentRecordParams()
@@ -1504,10 +1507,11 @@ async function loadRecords(readingAnchor?: number, silent = false) {
     if (!silent && request === latestRequest) {
       listError.value = '读取记录失败，请检查后台服务后重试。'
     }
+    if (request === latestRequest && authState.value === 'ready') return false
   } finally {
-    if (!silent && request === latestRequest) isLoading.value = false
-    return false
+    if (request === latestRequest) isLoading.value = false
   }
+  if (silent && await counts === false && request === latestRequest) return false
 }
 
 function searchRecords() {
@@ -2802,11 +2806,13 @@ async function loadLinkRecord(id: number, keepVisible = false, silent = false) {
     attachmentActionMessage.value = ''
     readerRemoteDeleted.value = false
   }
+  let attachments: Promise<boolean | void> | undefined
   if (authState.value === 'ready') {
-    void attachmentRequest('/api/attachments?record_id=' + id).then(result => {
+    attachments = attachmentRequest('/api/attachments?record_id=' + id).then(result => {
       if (version === linkPageVersion) linkedAttachments.value = result.attachments ?? []
     }).catch(error => {
       if (!silent && version === linkPageVersion) linkedAttachmentsError.value = error instanceof Error ? error.message : '无法读取附件。'
+      return false
     })
   }
   if (!silent) {
@@ -2849,10 +2855,11 @@ async function loadLinkRecord(id: number, keepVisible = false, silent = false) {
     }
   } catch {
     if (!silent && version === linkPageVersion && authState.value === 'ready') linkError.value = keepVisible ? '无法读取最新详情，正在显示列表中的内容。' : '无法打开这条记录。'
+    if (version === linkPageVersion && authState.value === 'ready') return false
   } finally {
-    if (!silent && version === linkPageVersion) linkLoading.value = false
-    return false
+    if (version === linkPageVersion) linkLoading.value = false
   }
+  if (silent && await attachments === false && version === linkPageVersion) return false
 }
 
 async function openLinks(record: KnowledgeRecord, mode: 'read' | 'edit' | 'suggest' | 'links' = 'read') {
@@ -3529,9 +3536,9 @@ async function loadTasks(silent = false) {
     if (request === taskRequest && authState.value === 'ready') allTasks.value = result.tasks
   } catch {
     if (!silent && request === taskRequest && authState.value === 'ready') tasksLoadError.value = '无法读取待办事项。'
+    if (request === taskRequest && authState.value === 'ready') return false
   } finally {
-    if (!silent && request === taskRequest) tasksLoading.value = false
-    return false
+    if (request === taskRequest) tasksLoading.value = false
   }
 }
 
