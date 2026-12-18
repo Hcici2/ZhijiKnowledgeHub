@@ -89,7 +89,7 @@ def apply(db,uid,doc):
     ids=set()
     for f in files:
         key=str(uuid.UUID(f["id"]))
-        if key in ids or not isinstance(f["name"],str) or not blobs.verified(root,f["hash"]).is_file():raise ValueError("附件尚未完整或关联无效")
+        if key in ids or not isinstance(f["name"],str) or not blobs.complete(root,f["hash"]):raise ValueError("附件尚未完整或关联无效")
         ids.add(key)
     db.execute("INSERT OR REPLACE INTO sync_files VALUES(?,?)",(uid,json.dumps(files,ensure_ascii=False)))
     import re

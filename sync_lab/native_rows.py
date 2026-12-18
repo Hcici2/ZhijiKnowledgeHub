@@ -203,7 +203,9 @@ def project_files(root,db,uid,files):
             if not dest.exists():
                 tmp=directory/("incoming-"+guid())
                 try:
-                    shutil.copyfile(src,tmp);os.replace(tmp,dest)
+                    shutil.copyfile(src,tmp)
+                    blobs.verify_contents(tmp,f["hash"])
+                    os.replace(tmp,dest)
                 finally:tmp.unlink(missing_ok=True)
             else:
                 with dest.open("rb") as stream:

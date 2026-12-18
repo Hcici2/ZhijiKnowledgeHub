@@ -68,3 +68,31 @@ class Library(unittest.TestCase):
             db.execute("INSERT INTO attachment_storage VALUES (1,?)",(str(self.root.parent),))
             with self.assertRaises(ValueError):
                 native_rows.validate_storage(self.root,db)
+
+    def test_corrupt_complete_cache_cannot_be_acknowledged_or_sent(self):
+        self.assertEqual(blobs.read(self.root,self.digest,0)["size"],4)
+        self.cache.write_bytes(b"DXMO")
+        with self.assertRaises(ValueError):
+            blobs.accept(self.root,self.digest,{"size":4})
+        with self.assertRaises(ValueError):
+            blobs.read(self.root,self.digest,2)
+        with self.assertRaises(ValueError):
+            blobs.ingest(self.root,self.original)
+
+    def test_transfer_uses_raw_bytes_and_resume_offset(self):
+        data = bytes(range(256)) * 3872
+        digest = hashlib.sha256(data).hexdigest()
+        offset = 0
+        while offset < len(data):
+            chunk = base64.b64encode(data[offset:offset+blobs.CHUNK]).decode()
+            result = blobs.accept(self.root,digest,dict(size=len(data),offset=offset,data=chunk))
+            self.assertEqual(blobs.accept(self.root,digest,dict(size=len(data))),result)
+            offset = result["offset"]
+        penultimate = 14*blobs.CHUNK
+        block = blobs.read(self.root,digest,penultimate)
+        self.assertEqual(len(data)-blobs.sent_offset(penultimate,block),8192)
+        last = 15*blobs.CHUNK
+        self.assertEqual(blobs.sent_offset(last,blobs.read(self.root,digest,last)),len(data))
+        self.assertEqual(blobs.sent_offset(0,dict(size=0,data="")),0)
+        with self.assertRaises(ValueError):
+            blobs.sent_offset(last,dict(size=last,data="YQ=="))

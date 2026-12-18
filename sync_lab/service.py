@@ -148,8 +148,8 @@ class Service:
                                     owner.transfer_status="" if result.get("complete") else f"接收附件 {result.get('offset',0)} / {data.get('size',0)} 字节"
                                 elif self.path=="/blob/get":
                                     result=blobs.read(owner.root,data["hash"],data["offset"])
-                                    done=data["offset"]+len(result.get("data",""))>=result.get("size",0)
-                                    owner.transfer_status="" if done else f"发送附件 {data['offset']} / {result.get('size',0)} 字节"
+                                    sent=blobs.sent_offset(data["offset"],result)
+                                    owner.transfer_status="" if sent==result['size'] else f"发送附件 {sent} / {result.get('size',0)} 字节"
                                 elif self.path=="/objects":
                                     result=objects.exchange(db,dev_id,data)
                                     if data.get("push"):
