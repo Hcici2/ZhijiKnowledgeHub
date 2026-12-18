@@ -11,9 +11,19 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import shell_build
+import build
 
 
 class ChannelTest(unittest.TestCase):
+    def test_only_required_sync_modules_are_included(self):
+        modules = build.sync_modules(HERE.parent)
+        self.assertEqual(modules, sorted(build.SYNC))
+        self.assertTrue({'service', 'journal', 'native_rows'}.issubset(modules))
+        self.assertTrue({'focus', 'windows_lab', 'workbench'}.isdisjoint(modules))
+        for wrong in (modules + ['focus'], modules + ['windows_lab'], modules[1:]):
+            with self.assertRaisesRegex(ValueError, '同步模块'):
+                build.sync_modules(HERE.parent, wrong)
+
     def test_candidate_pin_must_not_be_the_official_pin(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)

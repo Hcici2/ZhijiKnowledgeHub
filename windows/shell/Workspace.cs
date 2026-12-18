@@ -88,7 +88,7 @@ internal sealed class Workspace : Form {
     }
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();string sb=Environment.GetEnvironmentVariable("ZHIJI_N1_SANDBOX");
-        if(Product.IsolatedOnly && String.IsNullOrEmpty(sb)){var root=new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory).Parent.Parent.Parent; if(root.Name!="program" || !File.Exists(Path.Combine(root.FullName,"current.txt")))return 2;sb=root.Parent.FullName;Environment.SetEnvironmentVariable("ZHIJI_N1_SANDBOX",sb);}
+        if(Product.IsolatedOnly){var root=new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory).Parent.Parent.Parent; if(root.Name!="program" || !File.Exists(Path.Combine(root.FullName,"current.txt")))return 2;sb=root.Parent.FullName;Environment.SetEnvironmentVariable("ZHIJI_N1_SANDBOX",sb);}
         if(Product.IsolatedOnly)Environment.SetEnvironmentVariable("ZH_TEST_PORT","18873");
         string profile=String.IsNullOrEmpty(sb)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhijiKnowledgeHub","N1"):Path.Combine(sb,"profile");
         if(args.Length==2 && args[0]=="--after"){int pid;if(Int32.TryParse(args[1],out pid))try{using(var p=Process.GetProcessById(pid))p.WaitForExit(15000);}catch(ArgumentException){}}

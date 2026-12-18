@@ -11,7 +11,7 @@ class Setup {
         bool test = args.Length >= 2 && args[0] == "--isolated";
         bool candidate=Payload.IsolatedOnly && args.Length==0;
         if(candidate){
-            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhijiSync003Candidate");
+            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ZhijiSyncCandidate-"+Payload.Version);
             if(MessageBox.Show("安装知己同步候选版至 "+folder+"？仅用于合成资料测试。","知己 · 同步候选版",MessageBoxButtons.OKCancel)!=DialogResult.OK)return 2;
             args=new[]{"--isolated",folder};
             test=true;

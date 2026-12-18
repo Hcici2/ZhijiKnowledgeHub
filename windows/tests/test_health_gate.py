@@ -70,6 +70,32 @@ with patch.object(main.sync_runtime, 'start_if_enabled') as start, \
         self.child('import asyncio, health_gate; asyncio.run(health_gate.check())', success=False)
         self.assertFalse(self.path.exists())
 
+    def test_bundle_checks_channel_resource_digests_and_version(self):
+        self.child("""
+from hashlib import sha256
+from pathlib import Path
+import json, health_gate
+root=health_gate.PROFILE
+resources={}
+for name in ('app/Zhiji.exe','app/version.txt','preview-backend/main.py','preview-backend/sync_runtime.py',
+             'sync_lab/service.py','frontend/dist/index.html','licenses/dependencies.json'):
+    path=root/name
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_bytes(b'test')
+    resources[name]=sha256(path.read_bytes()).hexdigest()
+info=dict(version='0.3.3',channel='candidate-offline',update_source='offline',resources=resources)
+(root/'app/build-info.json').write_text(json.dumps(info))
+health_gate.validate_bundle(root, '0.3.3', True)
+def reject(version, isolated):
+    try: health_gate.validate_bundle(root, version, isolated)
+    except RuntimeError: return
+    raise AssertionError('should have refused')
+reject('0.3.3',False)
+reject('0.3.4',True)
+(root/'sync_lab/service.py').write_bytes(b'bad!')
+reject('0.3.3',True)
+""")
+
     def test_health_failure_preserves_database(self):
         self.env['ZH_TEST_FAIL'] = 'health'
         self.child('import asyncio, health_gate; asyncio.run(health_gate.check())', success=False)
