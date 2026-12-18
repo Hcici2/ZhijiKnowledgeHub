@@ -69,14 +69,14 @@ final class LanSync {
     static boolean isOnWifi(Context ctx){
         try{
             ConnectivityManager cm=(ConnectivityManager)ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if(cm==null)return true;
+            if(cm==null)return false;
             Network active=cm.getActiveNetwork();
             if(active==null)return false;
             NetworkCapabilities caps=cm.getNetworkCapabilities(active);
             if(caps==null)return false;
-            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         }catch(Exception e){
-            return true;
+            return false;
         }
     }
     static JSONObject projection(JSONObject note)throws Exception{
@@ -178,9 +178,12 @@ final class LanSync {
         }
         return false;
     }
+    static void requireFileNetwork(Context ctx,SharedPreferences pref) throws WifiRequiredException {
+        if(pref.getBoolean("wifiOnlyAttachments",true)&&!isOnWifi(ctx))
+            throw new WifiRequiredException("无法确认 Wi-Fi，附件已暂缓，连接 Wi-Fi 后自动续传");
+    }
     static void upload(Context ctx,SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
         JSONArray files=doc.optJSONArray("files");if(files==null||files.length()==0)return;
-        boolean wifiOnly=pref.getBoolean("wifiOnlyAttachments",true);
         for(int i=0;i<files.length();i++){
             String h=files.getJSONObject(i).getString("hash");
             long size;
@@ -188,9 +191,13 @@ final class LanSync {
                 c.moveToFirst();if(c.isNull(0))throw new IOException("本地缺少附件原件");size=c.getLong(0);
             }
             JSONObject meta=new JSONObject().put("protocol",1).put("hash",h).put("size",size);
+            requireFileNetwork(ctx,pref);
             JSONObject ack=rpc(pref,"/blob/put",meta);
-            if(ack.getBoolean("complete"))continue;
-            if(wifiOnly&&!isOnWifi(ctx))throw new WifiRequiredException("当前非 Wi-Fi，已暂缓上传附件，连接 Wi-Fi 后自动续传");
+            if(ack.getLong("offset")<0||ack.getLong("offset")>size)throw new IOException("附件确认位置异常");
+            if(ack.getBoolean("complete")){
+                if(ack.getLong("offset")!=size)throw new IOException("附件确认长度异常");
+                continue;
+            }
             String name=files.getJSONObject(i).optString("name");
             set(db,"transfer","上传附件 · "+name);set(db,"transferPercent","0");
             long offset=ack.getLong("offset"),read=0;
@@ -200,6 +207,7 @@ final class LanSync {
                     if(end>offset || size==0){
                         int from=(int)Math.max(0,offset-read);
                         meta.put("data",android.util.Base64.encodeToString(block,from,block.length-from,android.util.Base64.NO_WRAP)).put("offset",offset);
+                        requireFileNetwork(ctx,pref);
                         ack=rpc(pref,"/blob/put",meta);
                         offset=ack.getLong("offset");if(offset!=end)throw new IOException("附件传输位置变化，请重试");
                     }
@@ -212,45 +220,17 @@ final class LanSync {
             if(!ack.getBoolean("complete"))throw new IOException("附件上传未完成");
         }
     }
-    static void upload(SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
-        // Legacy helper kept for LanObjects call sites without Context
-        JSONArray files=doc.optJSONArray("files");if(files==null||files.length()==0)return;
-        for(int i=0;i<files.length();i++){
-            String h=files.getJSONObject(i).getString("hash");
-            long size;
-            try(Cursor c=db.rawQuery("SELECT sum(length(body)) FROM media WHERE hash=?",new String[]{h})){
-                c.moveToFirst();if(c.isNull(0))throw new IOException("本地缺少附件原件");size=c.getLong(0);
-            }
-            JSONObject meta=new JSONObject().put("protocol",1).put("hash",h).put("size",size);
-            JSONObject ack=rpc(pref,"/blob/put",meta);
-            if(ack.getBoolean("complete"))continue;
-            long offset=ack.getLong("offset"),read=0;
-            try(Cursor c=db.rawQuery("SELECT body FROM media WHERE hash=? ORDER BY part",new String[]{h})){
-                while(c.moveToNext()){
-                    byte[] block=c.getBlob(0);long end=read+block.length;
-                    if(end>offset || size==0){
-                        int from=(int)Math.max(0,offset-read);
-                        meta.put("data",android.util.Base64.encodeToString(block,from,block.length-from,android.util.Base64.NO_WRAP)).put("offset",offset);
-                        ack=rpc(pref,"/blob/put",meta);
-                        offset=ack.getLong("offset");if(offset!=end)throw new IOException("附件传输位置变化，请重试");
-                    }
-                    read=end;set(db,"transfer","上传 "+offset+" / "+size+" 字节");
-                }
-            }
-            if(!ack.getBoolean("complete"))throw new IOException("附件上传未完成");
-        }
-    }
     static void download(Context ctx,SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
         JSONArray files=doc.optJSONArray("files");if(files==null||files.length()==0)return;
-        boolean wifiOnly=pref.getBoolean("wifiOnlyAttachments",true);
         File dir=new File(ctx.getCacheDir(),"lan-parts");if(!dir.exists()&&!dir.mkdir())throw new IOException("无法暂存附件");
         for(int i=0;i<files.length();i++){
             String h=files.getJSONObject(i).getString("hash");if(!h.matches("[0-9a-f]{64}"))throw new IOException("附件摘要无效");
             try(Cursor c=db.rawQuery("SELECT 1 FROM media WHERE hash=? LIMIT 1",new String[]{h})){if(c.moveToFirst())continue;}
-            if(wifiOnly&&!isOnWifi(ctx))throw new WifiRequiredException("当前非 Wi-Fi，已暂缓下载附件，连接 Wi-Fi 后自动续传");
+            requireFileNetwork(ctx,pref);
             File part=new File(dir,h);long pos=part.length(),size;
             String name=files.getJSONObject(i).optString("name");
             do{
+                requireFileNetwork(ctx,pref);
                 JSONObject block=rpc(pref,"/blob/get",new JSONObject().put("protocol",1).put("hash",h).put("offset",pos));
                 size=block.getLong("size");
                 byte[] bytes=android.util.Base64.decode(block.getString("data"),android.util.Base64.DEFAULT);

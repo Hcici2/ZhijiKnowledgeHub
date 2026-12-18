@@ -93,6 +93,29 @@ public class LanTest {
             assertEquals(2,shared.length());
         }
     }
+    @Test public void historyOnlyFileIsDeferredWhenNetworkUnknown() throws Exception {
+        Context app=RuntimeEnvironment.getApplication();
+        Context unknown=new android.content.ContextWrapper(app){
+            @Override public Object getSystemService(String name){
+                if(Context.CONNECTIVITY_SERVICE.equals(name))return null;
+                return super.getSystemService(name);
+            }
+        };
+        try(SQLiteDatabase db=VaultTest.library()){
+            LanSync.install(db);LanObjects.install(db);
+            String id=UUID.randomUUID().toString();
+            String hash=Vault.ingest(db,new ByteArrayInputStream(new byte[90000]));
+            JSONObject file=new JSONObject().put("id",UUID.randomUUID().toString()).put("hash",hash).put("name","archive.bin");
+            Vault.remember(db,id,note(id,"历史").put("files",new JSONArray().put(file)).toString());
+            String op=LanObjects.prepare(db).getJSONObject("push").getString("op");
+            try{
+                LanObjects.sync(unknown,db,app.getSharedPreferences("only-history",Context.MODE_PRIVATE));
+                fail("must defer before connecting");
+            }catch(LanSync.WifiRequiredException expected){ }
+            assertFalse(LanSync.isOnWifi(unknown));
+            assertEquals(op,LanObjects.prepare(db).getJSONObject("push").getString("op"));
+        }
+    }
     @Test public void windowsTlsRoundTrip()throws Exception{
         String path=System.getenv("ZH_LAN_FIXTURE");Assume.assumeNotNull(path);
         String invite=new String(Files.readAllBytes(Paths.get(path,"invite")),"UTF-8").trim();

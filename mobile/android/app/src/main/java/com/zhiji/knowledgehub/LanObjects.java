@@ -44,7 +44,7 @@ final class LanObjects {
         for(int page=0;page<200;page++){
             JSONObject req;db.beginTransaction();try{req=prepare(db);db.setTransactionSuccessful();}finally{db.endTransaction();}
             JSONObject sent=req.optJSONObject("push");
-            if(sent!=null&&sent.getJSONObject("doc").has("document"))LanSync.upload(db,pref,sent.getJSONObject("doc").getJSONObject("document"));
+            if(sent!=null&&sent.getJSONObject("doc").has("document"))LanSync.upload(ctx,db,pref,sent.getJSONObject("doc").getJSONObject("document"));
             JSONObject reply=LanSync.rpc(pref,"/objects",req);if(reply.optInt("protocol")!=1)throw new IOException("不兼容的同步协议");JSONArray changes=reply.getJSONArray("changes");
             for(int j=0;j<changes.length();j++){
                 JSONObject doc=changes.getJSONObject(j).getJSONObject("doc");if(doc.has("document"))LanSync.download(ctx,db,pref,doc.getJSONObject("document"));
