@@ -10,6 +10,38 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 PROTOCOL = 1
+EXTENSION_VERSION = 1
+
+
+def _validate_journal(db):
+    required = {
+        "sync_ids": {"local","uid"},
+        "sync_changes": {"seq","uid","body","files","deleted","title","category","tags","created","updated"},
+        "sync_files": {"uid","files"},
+        "sync_ack": {"op","device","request_hash","result"},
+        "sync_conflicts": {"id","uid","base","doc","closed"},
+        "sync_devices": {"id","token_hash","last_seen"},
+        "sync_info": {"id"},
+    }
+    for table, fields in required.items():
+        if not fields.issubset(row[1] for row in db.execute(f"PRAGMA table_info({table})")):
+            raise ValueError("同步日志结构不完整，已停止初始化")
+    if (db.execute("SELECT count(*) FROM sync_info").fetchone()[0]!=1 or
+            db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('sync_insert','sync_update','sync_delete')").fetchone()[0]!=3):
+        raise ValueError("同步标识或日志触发器不完整")
+
+
+def check_extension(db):
+    rows = [tuple(row) for row in db.execute("SELECT id,version FROM sync_schema")]
+    if rows != [(1,EXTENSION_VERSION)]:
+        raise ValueError("同步资料版本不兼容，未执行修改")
+    _validate_journal(db)
+
+
+def _mark_journal(db):
+    _validate_journal(db)
+    db.execute("CREATE TABLE sync_schema(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL)")
+    db.execute("INSERT INTO sync_schema VALUES(1,?)",(EXTENSION_VERSION,))
 
 @contextmanager
 def transaction(path):
@@ -36,7 +68,9 @@ def enable(path):
     """The caller supplies a quiescent synthetic/copy library, never a live installation."""
     path=Path(path)
     with closing(sqlite3.connect(path)) as source:
-        if source.execute("SELECT 1 FROM sqlite_master WHERE name='sync_changes'").fetchone():
+        tables={r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "sync_schema" in tables:
+            check_extension(source)
             return
         backup=path.with_name(path.name+".before-sync-"+guid())
         with closing(sqlite3.connect(backup)) as target:
@@ -44,6 +78,9 @@ def enable(path):
             if target.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
                 raise ValueError("迁移前备份校验失败")
     with transaction(path) as db:
+        if "sync_changes" in tables:
+            _mark_journal(db)
+            return backup
         db.execute("""CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,content TEXT NOT NULL,
             category TEXT NOT NULL,title TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
             tags TEXT NOT NULL DEFAULT '[]', deleted_at TEXT)""")
@@ -72,6 +109,7 @@ def enable(path):
         db.execute("INSERT INTO sync_ids SELECT id,"+uid+" FROM records")
         db.execute("""INSERT INTO sync_changes(uid,title,body,category,tags,created,updated,deleted)
             SELECT uid,title,content,category,tags,created_at,updated_at,deleted_at FROM records JOIN sync_ids ON local=id ORDER BY id""")
+        _mark_journal(db)
     return backup
 
 def wire(row):

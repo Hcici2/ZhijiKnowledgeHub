@@ -16,7 +16,7 @@ from urllib.request import build_opener, ProxyHandler
 
 version_file = Path(__file__).with_name('version.txt')
 VERSION = version_file.read_text().strip() if version_file.exists() else '0.3.0'
-SCHEMA = 2
+SCHEMA = 3
 BUNDLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(BUNDLE/'preview-backend'))
 LOCAL = Path(os.environ['LOCALAPPDATA'])

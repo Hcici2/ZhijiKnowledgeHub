@@ -153,33 +153,50 @@ frontend_dist = BASE_DIR.parent / "frontend" / "dist"
 # ==============================
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 def record_schema_migration(conn):
-    # A version-1 installer must refuse the database after a signed desktop upgrade.
+    required = {
+        "records": {"revision", "id", "title", "content", "updated_at", "deleted_at"},
+        "review_history": {"day", "content", "revision"},
+        "review_revisions": {"day", "revision"},
+        "attachment_checks": {"id", "sha256"},
+        "note_tasks": {"due_time", "priority", "deleted_at"},
+        "timer_run": {"id", "task_id", "start", "end"},
+    }
+    for table, fields in required.items():
+        if not fields.issubset(row[1] for row in conn.execute(f"PRAGMA table_info({table})")):
+            raise RuntimeError(f"资料库表结构不完整，升级已回退。{table}")
+    if conn.execute("PRAGMA foreign_key_check").fetchone():
+        raise RuntimeError("关联校验失败，升级已回退。")
     conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
     conn.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)", (SCHEMA_VERSION,))
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 def init_db():
-    # Back up existing user data before the additive task scheduling migration.
-    if DB_PATH.exists():
-        with closing(sqlite3.connect(DB_PATH)) as source:
-            if source.execute("PRAGMA user_version").fetchone()[0] > SCHEMA_VERSION:
-                raise RuntimeError("资料库版本较新，请使用兼容的知己版本。")
-            columns = {row[1] for row in source.execute("PRAGMA table_info(note_tasks)")}
-            timer_installed = source.execute("SELECT 1 FROM sqlite_master WHERE name='timer_run'").fetchone()
-            if columns and (not {"due_time", "priority"}.issubset(columns) or not timer_installed):
-                backup_dir = Path(os.environ.get("ZHIJI_BACKUP_DIR", DB_PATH.parent / "backups"))
-                backup_dir.mkdir(exist_ok=True)
-                backup_path = backup_dir / ("before-task-timer-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".db")
-                with closing(sqlite3.connect(backup_path)) as target:
-                    source.backup(target)
+    # Keep the legacy task rebuild and version marker in one transaction.
     conn = sqlite3.connect(DB_PATH)
-
     try:
+        # Only the pre-timer NOT NULL table needs SQLite's offline rebuild mode.
+        rebuild = any(c[1] == "record_id" and c[3] for c in conn.execute("PRAGMA table_info(note_tasks)"))
+        conn.execute("PRAGMA foreign_keys=OFF" if rebuild else "PRAGMA foreign_keys=ON")
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sync_schema'").fetchone():
+                from journal import check_extension
+                check_extension(conn)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError("资料库版本较新，请使用兼容的知己版本。")
+            existing = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone()
+            if existing and version < SCHEMA_VERSION:
+                backup_dir = Path(os.environ.get("ZHIJI_BACKUP_DIR", DB_PATH.parent / "backups"))
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                backup_path = backup_dir / ("before-schema-3-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".db")
+                with closing(sqlite3.connect(DB_PATH.resolve().as_uri()+"?mode=ro",uri=True)) as source, closing(sqlite3.connect(backup_path)) as target:
+                    source.backup(target)
+                    if target.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise RuntimeError("升级前副本校验失败")
             # 第一次运行时创建基础数据表
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS records (
@@ -283,35 +300,25 @@ def init_db():
                 conn.execute("ALTER TABLE note_tasks ADD COLUMN deleted_at TEXT")
             record_id_col = next((row for row in task_info if row[1] == "record_id"), None)
             if record_id_col and record_id_col[3] == 1:
-                conn.commit()
-                conn.execute("PRAGMA foreign_keys = OFF")
-                try:
-                    conn.execute("BEGIN IMMEDIATE")
-                    conn.execute("""
-                        CREATE TABLE note_tasks_v2 (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            record_id INTEGER REFERENCES records(id) ON DELETE CASCADE,
-                            title TEXT NOT NULL,
-                            due_date TEXT,
-                            completed_at TEXT,
-                            due_time TEXT,
-                            priority INTEGER NOT NULL DEFAULT 0,
-                            deleted_at TEXT
-                        )
-                    """)
-                    conn.execute("""
-                        INSERT INTO note_tasks_v2(id, record_id, title, due_date, completed_at, due_time, priority, deleted_at)
-                        SELECT id, record_id, title, due_date, completed_at, due_time, priority, deleted_at FROM note_tasks
-                    """)
-                    conn.execute("DROP TABLE note_tasks")
-                    conn.execute("ALTER TABLE note_tasks_v2 RENAME TO note_tasks")
-                    conn.execute("CREATE INDEX IF NOT EXISTS note_tasks_record ON note_tasks(record_id)")
-                    conn.commit()
-                except Exception:
-                    conn.rollback()
-                    raise
-                finally:
-                    conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("""
+                    CREATE TABLE note_tasks_v2 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        record_id INTEGER REFERENCES records(id) ON DELETE CASCADE,
+                        title TEXT NOT NULL,
+                        due_date TEXT,
+                        completed_at TEXT,
+                        due_time TEXT,
+                        priority INTEGER NOT NULL DEFAULT 0,
+                        deleted_at TEXT
+                    )
+                """)
+                conn.execute("""
+                    INSERT INTO note_tasks_v2(id, record_id, title, due_date, completed_at, due_time, priority, deleted_at)
+                    SELECT id, record_id, title, due_date, completed_at, due_time, priority, deleted_at FROM note_tasks
+                """)
+                conn.execute("DROP TABLE note_tasks")
+                conn.execute("ALTER TABLE note_tasks_v2 RENAME TO note_tasks")
+                conn.execute("CREATE INDEX IF NOT EXISTS note_tasks_record ON note_tasks(record_id)")
 
             # 读取当前已经存在的字段
             existing_columns = {
@@ -355,7 +362,7 @@ def init_db():
             migrate_timer(conn)
             if "revision" not in {row[1] for row in conn.execute("PRAGMA table_info(records)")}:
                 conn.execute("ALTER TABLE records ADD COLUMN revision TEXT")
-                conn.execute("UPDATE records SET revision=lower(hex(randomblob(16)))")
+            conn.execute("UPDATE records SET revision=lower(hex(randomblob(16))) WHERE revision IS NULL OR revision=''")
             conn.execute("CREATE TABLE IF NOT EXISTS review_revisions(day TEXT PRIMARY KEY, revision TEXT NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO review_revisions SELECT day,lower(hex(randomblob(16))) FROM daily_reviews")
             conn.execute("CREATE TABLE IF NOT EXISTS review_history(day TEXT,content TEXT,revision TEXT,PRIMARY KEY(day,revision))")
