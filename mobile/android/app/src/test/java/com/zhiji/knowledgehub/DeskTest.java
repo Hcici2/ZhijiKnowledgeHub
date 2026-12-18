@@ -15,6 +15,24 @@ import static org.junit.Assert.*;
 @Config(sdk=28,manifest=Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.LEGACY)
 public class DeskTest {
+    @Test public void reviewCompareAndSetRejectsStaleDraftAndAcceptsMatchingBody()throws Exception{
+        try(SQLiteDatabase db=VaultTest.library()){
+            Desk.Clock clock=new Desk.Clock(1000,500,1);
+            JSONObject incoming=new JSONObject().put("day","2030-02-01").put("body","第一版").put("expectedBody","");
+            Desk.command(db,"review",incoming,clock);
+            // Same wall time. Simulate the existing compatibility path without expectedBody.
+            Desk.command(db,"review",new JSONObject().put("day","2030-02-01").put("body","来自电脑"),clock);
+            incoming.put("expectedBody","第一版").put("body","未保存的手稿");
+            try{
+                Desk.command(db,"review",incoming,clock);
+                fail("stale draft overwrote remote review");
+            }catch(IOException expected){assertEquals("回顾已更新，请先比较再保存", expected.getMessage());}
+            assertEquals("来自电脑",Desk.all(db).getJSONObject(0).getString("body"));
+            Desk.command(db,"review",incoming.put("expectedBody","来自电脑").put("body","合并后"),clock);
+            assertEquals("合并后",Desk.all(db).getJSONObject(0).getString("body"));
+        }
+    }
+
     @Test public void pauseReopenExpiryAtomicBackup()throws Exception{
         try(SQLiteDatabase db=VaultTest.library();SQLiteDatabase other=VaultTest.library()){
             Desk.Clock t=new Desk.Clock(10000000,5000,2);

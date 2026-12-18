@@ -105,6 +105,9 @@ final class Desk {
             String id=UUID.nameUUIDFromBytes(("review:"+day).getBytes("UTF-8")).toString();
             JSONObject d;
             try(Cursor c=db.rawQuery("SELECT doc FROM desk WHERE id=?",new String[]{id})){d=c.moveToFirst()?new JSONObject(c.getString(0)):fresh("review",t).put("id",id);}
+            // DeskAlarm.process calls us inside the same write transaction as save().
+            if(in.has("expectedBody") && !d.optString("body","").equals(in.getString("expectedBody")))
+                throw new IOException("回顾已更新，请先比较再保存");
             save(db,d.put("day",day).put("body",in.getString("body")),t);return;
         }
         String id=in.optString("id");JSONObject d=id.isEmpty()?fresh("task",t):find(db,id);
