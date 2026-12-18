@@ -27,6 +27,11 @@ async function scenario(browser, outage) {
       if (++counts.health === 1 && outage === 'health') return route.abort()
       return send({sync_integrated: true})
     }
+    if (key === '/api/sync/check') {
+      Object.assign(status, {running: true, state: 'ready', active_address: status.bind_address,
+        available_addresses: [status.bind_address], active_port: 38999, last_error: ''})
+      return send(status)
+    }
     if (key === '/api/sync/status') {
       if (++counts.status === 1 && outage === 'status') return route.abort()
       return send(status)
@@ -38,6 +43,23 @@ async function scenario(browser, outage) {
     return send({categories: [], searches: [], active: null, now: 100})
   })
   try {
+    if (outage === 'manual') {
+      Object.assign(status, {running: false, state: 'error', bind_address: '192.168.10.11',
+        auto_reconnect: false, last_error: '自动重连已关闭，请点击重新连接。'})
+      await page.goto(origin)
+      await waitFor(() => counts.status, counts)
+      const button = name => page.getByRole('button', {name, exact: true})
+      await button('设置').first().click({timeout: 3000})
+      await button('设备与同步').click({timeout: 3000})
+      const address = page.getByLabel('监听网卡地址', {exact:true})
+      assert.equal(await address.inputValue({timeout: 3000}), status.bind_address)
+      await button('重新连接').click({timeout: 3000})
+      await button('检查本机变更').waitFor({timeout: 3000})
+      await page.locator('.sync-endpoint-chip').filter({hasText:'192.168.10.11:38999'}).waitFor({timeout: 3000})
+      assert.deepEqual(errors, [])
+      console.log('manual reconnect: retained pinned IP, disabled auto-reconnect, restored endpoint')
+      return
+    }
     await page.goto(origin)
     await waitFor(() => counts.list && counts.status >= (outage === 'status' ? 2 : 1), counts)
     assert.equal(counts.list, 1)
@@ -64,6 +86,7 @@ async function waitFor(done, counts) {
 ;(async () => {
   const browser = await chromium.launch({channel: 'msedge'})
   try {
+    await scenario(browser, 'manual')
     await scenario(browser, 'health')
     await scenario(browser, 'status')
   } finally { await browser.close() }

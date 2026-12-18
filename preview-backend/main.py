@@ -51,14 +51,26 @@ async def lifespan(app):
                 logging.getLogger(__name__).exception("Unable to reconcile focus timer")
             await asyncio.sleep(1)
 
+    async def maintain_binding():
+        while True:
+            await asyncio.sleep(5)
+            try:
+                await asyncio.to_thread(sync_runtime.refresh_binding)
+            except Exception:
+                logging.getLogger(__name__).exception("Unable to refresh LAN binding")
+
     clock = asyncio.create_task(maintain_timers())
     cleanup = asyncio.create_task(maintain_trash())
     if sync_runtime is not None:
         sync_runtime.start_if_enabled()
+        binding = asyncio.create_task(maintain_binding())
     try:
         yield
     finally:
         if sync_runtime is not None:
+            binding.cancel()
+            with suppress(asyncio.CancelledError):
+                await binding
             sync_runtime.stop(persist=False)
         cleanup.cancel()
         clock.cancel()

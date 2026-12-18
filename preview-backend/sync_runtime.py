@@ -93,6 +93,9 @@ class SyncRuntime:
         self._last_error: str = ""
         self._active_invite_expires: int = 0
         self._data_version: int = 0
+        self._started = False
+        self._retry_at = 0.0
+        self._retry_delay = 2
 
     def _default_config(self) -> dict[str, Any]:
         return {
@@ -122,15 +125,68 @@ class SyncRuntime:
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.config_path)
 
-    def _resolve_bind_address(self, requested: str) -> str:
-        available = list_lan_addresses()
-        if requested and requested != "auto":
-            private_address(requested)
-            if requested in available or requested.startswith("127."):
+    def _resolve_bind_address(self, requested: str, available: list[str]) -> str:
+        if requested != "auto":
+            if private_address(requested).is_loopback or requested in available:
                 return requested
-        if available:
-            return available[0]
-        return "127.0.0.1"
+            raise ValueError("指定的私网地址已离线。请等待原网卡恢复或手动选择监听地址。")
+        if self._service and self._service.address in available:
+            return self._service.address
+        if not available:
+            raise ValueError("未检测到可用的局域网地址，请检查网络连接。")
+        if len(available) != 1:
+            raise ValueError("检测到多个私网地址，请在下方指定监听网卡。")
+        return str(private_address(available[0]))
+
+    def _close_service(self):
+        self._active_invite_expires = 0
+        if self._service is not None:
+            self._service.close()
+            self._service = None
+
+    def _maintain_binding(self, cfg, available, *, explicit=False):
+        """Under _lock. Recheck the same policy for polling, the tray and manual retries."""
+        if not self._started or not cfg["enabled"]:
+            self._close_service()
+            return
+        try:
+            address = self._resolve_bind_address(cfg["bind_address"], available)
+        except ValueError as exc:
+            self._close_service()
+            self._last_error = str(exc)
+            return
+        if self._service is not None:
+            if self._service.address == address:
+                return
+            self._close_service()
+        if not explicit:
+            if not cfg["auto_reconnect"]:
+                self._last_error = "自动重连已关闭，请点击重新连接。"
+                return
+            if time.monotonic() < self._retry_at:
+                return
+        try:
+            port = int(cfg["port"])
+            try:
+                self._service = Service(self.data_dir, address, port, self.db_path, on_activity=self._on_activity)
+            except OSError:
+                if not port:
+                    raise
+                # Same interface only. Android rediscovers the ephemeral port.
+                self._service = Service(self.data_dir, address, 0, self.db_path, on_activity=self._on_activity)
+        except Exception as exc:
+            self._last_error = f"局域网同步服务启动失败：{exc}"
+            self._retry_at = time.monotonic() + self._retry_delay
+            self._retry_delay = min(30, self._retry_delay * 2)
+        else:
+            self._last_error = ""
+            self._retry_at = 0.0
+            self._retry_delay = 2
+
+    def refresh_binding(self):
+        with self._lock:
+            if self._started:
+                self._maintain_binding(self.load_config(), list_lan_addresses())
 
     def _on_activity(self, event_name: str):
         with self._lock:
@@ -158,33 +214,14 @@ class SyncRuntime:
                 self.save_config(cfg)
             if not cfg["enabled"]:
                 return self.status()
-            addr = self._resolve_bind_address(cfg["bind_address"])
-            if self._service is not None:
-                if self._service.address == addr:
-                    return self.status()
-                self.stop(persist=False)
-            self._last_error = ""
-            port = int(cfg.get("port", DEFAULT_PORT))
-            try:
-                try:
-                    self._service = Service(self.data_dir, addr, port, self.db_path, on_activity=self._on_activity)
-                except OSError:
-                    # Fallback to an ephemeral port if preferred port is occupied; Android auto-rediscovers the new port.
-                    self._service = Service(self.data_dir, addr, 0, self.db_path, on_activity=self._on_activity)
-            except Exception as exc:
-                self._service = None
-                self._last_error = f"局域网同步服务启动失败：{exc}"
-            return self.status()
+            self._started = True
+            return self.status(explicit=True)
 
     def stop(self, persist: bool = False):
         with self._lock:
-            if self._service is not None:
-                try:
-                    self._service.close()
-                except Exception:
-                    pass
-                self._service = None
-            self._active_invite_expires = 0
+            self._started = False
+            self._close_service()
+            self._last_error = ""
             if persist:
                 cfg = self.load_config()
                 cfg["enabled"] = False
@@ -241,10 +278,10 @@ class SyncRuntime:
             self.save_config(cfg)
             if not cfg["enabled"]:
                 self.stop(persist=False)
-            elif restart_needed or self._service is None:
+            elif restart_needed or patch.enabled is True:
                 if restart_needed:
-                    self.stop(persist=False)
-                self.start(force_enable=False)
+                    self._close_service()
+                return self.start()
             return self.status()
 
     def trigger_check(self) -> dict[str, Any]:
@@ -253,11 +290,13 @@ class SyncRuntime:
                 self.ensure_schema()
                 with sync_transaction(self.db_path) as db:
                     native_rows.drain(self.data_dir, db)
-            return self.status()
+            return self.status(explicit=True)
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, explicit=False) -> dict[str, Any]:
         with self._lock:
             cfg = self.load_config()
+            available = list_lan_addresses()
+            self._maintain_binding(cfg, available, explicit=explicit)
             running = self._service is not None
             devices: list[dict[str, Any]] = []
             history: list[dict[str, Any]] = []
@@ -324,7 +363,7 @@ class SyncRuntime:
                 "bind_address": cfg["bind_address"],
                 "active_address": self._service.address if self._service else "",
                 "active_port": self._service.port if self._service else 0,
-                "available_addresses": list_lan_addresses(),
+                "available_addresses": available,
                 "devices": devices,
                 "pending_count": pending_count,
                 "conflict_count": conflict_count,

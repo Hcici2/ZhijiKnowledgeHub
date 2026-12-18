@@ -59,6 +59,12 @@ const onlineCount = computed(() => status.value?.devices.filter(device => device
 const lastSyncLabel = computed(() => formatSyncTime(status.value?.last_sync_at))
 
 function applyStatus(next: SyncStatus, fromParent = false) {
+  const pair = pairInfo.value
+  if (pair && (!next.running || next.active_address !== pair.address ||
+      next.active_port !== pair.port || !next.invite_expires_at)) {
+    pairInfo.value = null
+    notice.value = '之前的配对码已失效。如需连接新设备，请重新生成。'
+  }
   const previousVersion = lastDataVersion
   status.value = next
   lastDataVersion = next.data_version
@@ -98,10 +104,7 @@ async function patchSettings(patch: SyncSettingsPatch, successMessage: string) {
     const next = await syncRequest<SyncStatus>(props.request, '/settings', 'PUT', patch)
     if (disposed) return
     applyStatus(next)
-    if (!next.enabled) {
-      pairInfo.value = null
-    }
-    notice.value = successMessage
+    notice.value = next.enabled && !next.running ? '' : successMessage
   } catch (err) {
     error.value = err instanceof Error ? err.message : '保存同步设置失败，请稍后重试。'
   } finally {
@@ -118,6 +121,7 @@ async function triggerSyncNow() {
     const next = await syncRequest<SyncStatus>(props.request, '/check', 'POST')
     if (disposed) return
     applyStatus(next)
+    if (next.enabled && !next.running) return
     notice.value = next.conflict_count > 0
       ? `已完成同步检查，发现 ${next.conflict_count} 条待处理冲突。`
       : next.running
@@ -140,7 +144,7 @@ async function startPairing() {
     if (disposed) return
     pairInfo.value = nextPair
     await fetchStatus(true)
-    notice.value = '已生成新的 3 分钟一次性配对二维码与配对串。'
+    if (pairInfo.value) notice.value = '已生成新的 3 分钟一次性配对二维码与配对串。'
   } catch (err) {
     error.value = err instanceof Error ? err.message : '生成配对码失败，请检查局域网连接。'
   } finally {
@@ -297,7 +301,7 @@ onBeforeUnmount(() => {
             @click="triggerSyncNow"
           >
             <AppIcon name="sync" :size="15" />
-            {{ syncNowBusy ? '正在同步检查…' : '立即同步' }}
+            {{ syncNowBusy ? '正在检查…' : status?.enabled && !status.running ? '重新连接' : '检查本机变更' }}
           </button>
 
           <button
@@ -395,7 +399,7 @@ onBeforeUnmount(() => {
           <label class="sync-toggle-row">
             <span class="sync-toggle-copy">
               <strong>局域网 IP 变化自动重连</strong>
-              <small>电脑或路由器重新分配局域网 IP 后，自动基于本地根证书身份恢复手机连接。</small>
+              <small>自动模式下仅在私网地址唯一时重新监听。指定地址后只等待原地址恢复。</small>
             </span>
             <input
               type="checkbox"
@@ -431,6 +435,10 @@ onBeforeUnmount(() => {
               @change="patchSettings({ bind_address: ($event.target as HTMLSelectElement).value }, '已更新监听地址。')"
             >
               <option value="auto">自动选择私网地址</option>
+              <option
+                v-if="status?.bind_address && status.bind_address !== 'auto' && !status.available_addresses.includes(status.bind_address)"
+                :value="status.bind_address"
+              >{{ status.bind_address }}{{ status.active_address ? '' : '（离线）' }}</option>
               <option
                 v-for="addr in status?.available_addresses ?? []"
                 :key="addr"

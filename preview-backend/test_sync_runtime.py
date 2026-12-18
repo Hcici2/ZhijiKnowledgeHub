@@ -6,6 +6,8 @@ import ssl
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +16,87 @@ sys.path.insert(0, str(ROOT / "sync_lab"))
 
 from qr_local import encode_matrix, render_svg
 from sync_runtime import SyncRuntime, SyncSettingsPatch, ConflictResolution
+
+
+class NetworkHandoverTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.rt = SyncRuntime(root, root / "synthetic.sqlite")
+        self.addresses = ["192.168.10.11"]
+        net = patch("sync_runtime.list_lan_addresses", return_value=self.addresses)
+        net.start()
+        self.addCleanup(net.stop)
+        service = patch("sync_runtime.Service", side_effect=lambda root, addr, port, *a, **k:
+                        SimpleNamespace(address=addr, port=port, last_sync_at=0,
+                                        transfer_status="", close=Mock()))
+        self.listen = service.start()
+        self.addCleanup(service.stop)
+        self.addCleanup(self.rt.stop)
+
+    def test_auto_rebind_follows_a_unique_change_only_once_and_drops_stale_invite(self):
+        self.rt.update_settings(SyncSettingsPatch(enabled=True))
+        old = self.rt._service
+        self.rt._active_invite_expires = 9999999999999
+        self.addresses[:] = ["192.168.10.22"]
+        for _ in range(10):
+            status = self.rt.status()
+            self.assertEqual("192.168.10.22", status["active_address"])
+            self.assertEqual(0, status["invite_expires_at"])
+        old.close.assert_called_once()
+        self.assertEqual(2, self.listen.call_count)
+        self.rt.stop()
+        self.assertFalse(self.rt.status()["running"])
+
+    def test_ambiguous_addresses_never_expand_the_listener(self):
+        self.rt.update_settings(SyncSettingsPatch(enabled=True))
+        self.addresses.insert(0, "10.0.0.2")
+        self.assertEqual("192.168.10.11", self.rt.status()["active_address"])
+        self.addresses[1] = "192.168.10.22"
+        self.assertEqual("error", self.rt.status()["state"])
+        self.assertFalse(self.rt.status()["running"])
+        self.addresses.clear()
+        self.assertFalse(self.rt.status()["running"])
+        self.assertEqual(1, self.listen.call_count)
+        self.addresses.append("192.168.10.22")
+        self.rt.refresh_binding()
+        self.assertEqual("192.168.10.22", self.rt._service.address)
+        self.rt.stop(persist=True)
+        self.rt.refresh_binding()
+        self.assertFalse(self.rt.status()["running"])
+
+    def test_manual_address_never_falls_back_to_another_interface(self):
+        pin = "192.168.10.11"
+        self.rt.update_settings(SyncSettingsPatch(bind_address=pin, enabled=True))
+        self.addresses[:] = ["192.168.10.22"]
+        self.assertFalse(self.rt.trigger_check()["running"])
+        self.assertFalse(self.rt.status()["running"])
+        self.assertEqual(1, self.listen.call_count)
+        self.addresses.append(pin)
+        self.assertEqual(pin, self.rt.status()["active_address"])
+
+    def test_manual_reconnect_requires_explicit_request(self):
+        self.rt.update_settings(SyncSettingsPatch(enabled=True, auto_reconnect=False))
+        self.addresses[:] = ["192.168.10.22"]
+        self.assertFalse(self.rt.status()["running"])
+        self.rt.update_settings(SyncSettingsPatch(auto_sync=False))
+        self.assertFalse(self.rt.status()["running"])
+        self.assertEqual(1, self.listen.call_count)
+        self.assertEqual("192.168.10.22", self.rt.trigger_check()["active_address"])
+
+    def test_bind_failure_backs_off_and_recovers(self):
+        good = self.listen.side_effect
+        self.listen.side_effect = OSError("synthetic failure")
+        with patch("sync_runtime.time.monotonic", return_value=10) as clock:
+            self.assertEqual("error", self.rt.update_settings(SyncSettingsPatch(enabled=True))["state"])
+            attempts = self.listen.call_count
+            self.listen.side_effect = good
+            self.assertFalse(self.rt.status()["running"])
+            self.assertEqual(attempts, self.listen.call_count)
+            clock.return_value += 30
+            self.assertTrue(self.rt.status()["running"])
+            self.assertFalse(self.rt.status()["last_error"])
 
 
 class IntegratedSyncRuntimeTest(unittest.TestCase):
@@ -28,7 +111,8 @@ class IntegratedSyncRuntimeTest(unittest.TestCase):
         self.assertNotIn("href=", svg)
         self.assertNotIn("https://", svg)
 
-    def test_runtime_lifecycle_pairing_ip_change_and_conflicts(self):
+    @patch("sync_runtime.list_lan_addresses", return_value=["127.0.0.1"])
+    def test_runtime_lifecycle_pairing_ip_change_and_conflicts(self, addresses):
         import sqlite3
         from contextlib import closing
         from journal import apply, guid, transaction
@@ -47,7 +131,7 @@ class IntegratedSyncRuntimeTest(unittest.TestCase):
                 self.assertEqual(st0["state"], "stopped")
 
                 # Bind loopback for test, start pairing -> auto-enables service and generates local QR
-                rt.update_settings(SyncSettingsPatch(bind_address="127.0.0.1", port=0, enabled=True))
+                rt.update_settings(SyncSettingsPatch(bind_address="auto", port=0, enabled=True))
                 pair_info = rt.start_pairing()
                 self.assertTrue(pair_info["invite"].startswith("ZH1|127.0.0.1|"))
                 self.assertIn("<svg", pair_info["qr_svg"])
@@ -81,8 +165,7 @@ class IntegratedSyncRuntimeTest(unittest.TestCase):
 
                 # Restart service on a NEW loopback IP (simulating LAN IP + port change):
                 # CA fingerprint MUST stay identical and existing token MUST continue working!
-                rt.stop(persist=False)
-                rt.update_settings(SyncSettingsPatch(bind_address="127.0.0.2", port=0, enabled=True))
+                addresses.return_value = ["127.0.0.2"]
                 st_new = rt.status()
                 self.assertTrue(st_new["running"])
                 self.assertEqual(st_new["active_address"], "127.0.0.2")
