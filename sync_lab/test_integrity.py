@@ -5,6 +5,9 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import sqlite3
 import tempfile
 import unittest
@@ -22,8 +25,8 @@ class Library(unittest.TestCase):
     def setUp(self):
         area = tempfile.TemporaryDirectory()
         self.addCleanup(area.cleanup)
-        self.root = Path(area.name) / "library"
-        self.root.mkdir()
+        self.root = Path(area.name) / "profile" / "data"
+        self.root.mkdir(parents=True)
         self.db = self.root / "zhiji.db"
         journal.enable(self.db)
         self.row = dict(id="ab"*16, name="demo.bin", size=4, record_id=1)
@@ -96,3 +99,87 @@ class Library(unittest.TestCase):
         self.assertEqual(blobs.sent_offset(0,dict(size=0,data="")),0)
         with self.assertRaises(ValueError):
             blobs.sent_offset(last,dict(size=last,data="YQ=="))
+
+    def archive(self):
+        result = self.routes["/api/settings/full-backup"]()
+        self.addCleanup(lambda: asyncio.run(result.background()))
+        return zipfile.ZipFile(result.path)
+
+    def test_restore_after_cold_start_and_history_only_blob(self):
+        old = self.root / "old"
+        old.write_bytes(b"HISTORY")
+        h = blobs.ingest(self.root,old)
+        with self.connection() as db:
+            ref = {"kind":"history","document":{"files":[{"id":"old","hash":h}]}}
+            db.execute("INSERT INTO sync_obj(uid,kind,doc) VALUES('old','history',?)",(json.dumps(ref),))
+            db.execute("INSERT INTO sync_devices(id,token_hash) VALUES('synthetic','not-a-token')")
+        dest = self.root.parent / "restored"
+        with self.archive() as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn("blobs/"+h,z.namelist())
+            self.assertNotIn("blobs/"+self.digest,z.namelist())
+            self.assertEqual(json.loads(z.read("attachment-integrity.json"))["sha256"][self.row["id"]],self.digest)
+            z.extractall(dest)
+        with journal.transaction(dest/"zhiji.db") as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+            self.assertFalse(db.execute("SELECT 1 FROM sync_devices WHERE token_hash IS NOT NULL").fetchone())
+            native_rows.restore_blobs(dest,db)
+            native_rows.restore_blobs(dest,db)
+        self.assertEqual(blobs.read(dest,self.digest,0)["size"],4)
+        self.assertEqual(blobs.read(dest,h,0)["size"],7)
+        with self.connection() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sync_devices WHERE token_hash IS NOT NULL").fetchone())
+
+    def test_old_archive_rebuild_without_manifest(self):
+        self.cache.unlink()
+        with self.connection() as db:
+            native_rows.restore_blobs(self.root,db)
+        self.assertEqual(self.cache.read_bytes(),b"DEMO")
+
+    def test_missing_conflict_original_blocks_backup(self):
+        with self.connection() as db:
+            ref = {"files":[{"id":"old","hash":"7"*64}]}
+            db.execute("INSERT INTO sync_conflicts(id,uid,doc) VALUES('a','b',?)",(json.dumps(ref),))
+        with self.assertRaises(HTTPException):
+            with self.archive(): pass
+
+    def test_same_length_change_refused_on_backup_and_requeue(self):
+        self.original.write_bytes(b"DXMO")
+        with self.assertRaises(HTTPException):
+            with self.archive(): pass
+        with self.connection() as db, self.assertRaises(ValueError):
+            native_rows.note_files(self.root,db,1)
+
+    def test_unsynced_original_establishes_first_baseline(self):
+        with self.connection() as db:
+            db.execute("INSERT INTO attachments(id,name,size) VALUES('legacy','legacy.bin',3)")
+        path = self.original.parent / "legacy"
+        path.write_bytes(b"abc")
+        with self.archive() as z:
+            self.assertEqual(json.loads(z.read("attachment-integrity.json"))["sha256"]["legacy"],hashlib.sha256(b"abc").hexdigest())
+        path.write_bytes(b"axc")
+        with self.assertRaises(HTTPException):
+            with self.archive(): pass
+
+    @unittest.skipUnless(sys.platform=='win32','Windows installer module')
+    def test_upgrade_backup_baseline_and_failure_preserve_last_archive(self):
+        repo=Path(__file__).resolve().parents[1]
+        for path in ('config','backups'):
+            (self.root.parent/path).mkdir()
+        def snapshot(name):
+            stage=self.root.parent / name
+            stage.mkdir()
+            cmd = "from provision import snapshot; from pathlib import Path;import sys;snapshot(Path(sys.argv[1]))"
+            return subprocess.run([sys.executable,'-B','-c',cmd,str(stage)],cwd=repo/'windows/app',
+                env=dict(os.environ,ZHIJI_N1_SANDBOX=str(self.root.parent.parent),
+                         PYTHONPATH=str(repo/'preview-backend')+os.pathsep+os.environ.get('PYTHONPATH','')),
+                stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        ok=snapshot("a")
+        self.assertEqual(ok.returncode,0,ok.stdout[-500:])
+        archive, = (self.root.parent/'backups').glob('*.zip')
+        before=archive.read_bytes()
+        self.original.write_bytes(b"EXMO")
+        self.assertNotEqual(snapshot("b").returncode,0)
+        self.assertEqual(before,archive.read_bytes())
+        self.assertEqual([archive],list(archive.parent.iterdir()))
+        self.assertEqual(self.original.read_bytes(),b"EXMO")

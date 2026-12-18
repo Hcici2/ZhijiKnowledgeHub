@@ -107,6 +107,7 @@ class Service:
             objects.install(db)
             _ensure_meta_tables(db)
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='note_tasks'").fetchone():native_rows.install(db)
+            native_rows.restore_blobs(self.root,db)
             self.library=db.execute("SELECT id FROM sync_info").fetchone()[0]
         address=private_address(address)
         cert,key,self.pin,self.ca_cert_file=certificate(self.root,address)

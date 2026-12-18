@@ -55,6 +55,93 @@ def init_attachments(conn):
         conn.execute('ALTER TABLE attachments ADD COLUMN trashed_at TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS attachments_record ON attachments(record_id)')
     conn.execute('CREATE TABLE IF NOT EXISTS attachment_storage (id INTEGER PRIMARY KEY CHECK(id=1), path TEXT NOT NULL)')
+    conn.execute("""CREATE TABLE IF NOT EXISTS attachment_checks(
+        id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE, sha256 TEXT NOT NULL)""")
+
+
+def sync_references(db):
+    """Read protocol file references, including superseded changes and unresolved conflicts."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, column in (('sync_files','files'),('sync_changes','files'),('sync_conflicts','doc'),
+                          ('sync_obj','doc'),('sync_obj_pending','body')):
+        if table not in tables:
+            continue
+        where = " WHERE kind='history'" if table == 'sync_obj' else ''
+        for (raw,) in db.execute(f"SELECT {column} FROM {table}{where}"):
+            doc = json.loads(raw)
+            parts = doc if column == 'files' else doc.get('document',doc).get('files',[])
+            for item in parts:
+                digest = item['hash']
+                if not re.fullmatch(r'[0-9a-f]{64}',digest):
+                    raise ValueError('同步附件摘要无效')
+                yield item['id'].replace('-','').lower(), digest
+
+
+def portable_copy(db):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'attachment_storage' in tables:
+        db.execute("DELETE FROM attachment_storage")
+    if 'sync_devices' in tables:
+        # A portable backup must not grant access to a previously paired device.
+        db.execute("UPDATE sync_devices SET token_hash=NULL")
+
+
+def _copy_checked(archive, member, path, size, expected):
+    from hashlib import sha256
+    digest = sha256()
+    total = 0
+    with path.open('rb') as src, archive.open(member,'w',force_zip64=True) as dst:
+        for block in iter(lambda:src.read(1024*1024), b''):
+            total += len(block)
+            if total > size:
+                raise ValueError('附件大小异常')
+            digest.update(block)
+            dst.write(block)
+    actual = digest.hexdigest()
+    if total != size or any(actual != value for value in expected):
+        raise ValueError('附件校验失败，请保留原件并检查已有备份')
+    return actual
+
+
+def archive_originals(db, archive, data, source, rows, *, baseline=None, approvals=()):
+    """One archive contract for settings and installer. No disk credentials or orphan cache files."""
+    known = dict(baseline or {})
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='attachment_checks'").fetchone():
+        for key,h in db.execute('SELECT id,sha256 FROM attachment_checks'):
+            if known.setdefault(key,h) != h:
+                raise ValueError('附件校验基线冲突')
+    refs = {}
+    for key,h in sync_references(db):
+        if refs.setdefault(key,h) != h:
+            raise ValueError('同一附件标识关联多个摘要')
+    missing, hashes = [], {}
+    for row in rows:
+        key = row['id']
+        name = stored_name(row)
+        original = stored_file(source,row)
+        if (Path(name).name != name or original.resolve().parent != source.resolve()
+                or original.is_symlink()):
+            raise ValueError('附件路径无效')
+        if not original.exists():
+            identity = {k:row[k] for k in ('id','record_id','name','size')}
+            approved = next((item for item in approvals if item.get('attachment') == identity
+                             and item.get('reason') and item.get('confirmed_at')),None)
+            if approved is None:
+                raise ValueError('缺少未确认的附件原件')
+            missing.append(approved)
+            continue
+        expected = [v for v in (known.get(key),refs.get(key.replace('-','').lower())) if v is not None]
+        hashes[key] = _copy_checked(archive,'attachments/'+name,original,row['size'],expected)
+    # On cold restore original-backed blobs can be rebuilt. Archive history-only bytes once.
+    cached = sorted(set(refs.values()) - set(hashes.values()))
+    for digest in cached:
+        blob = data.resolve() / 'blobs' / digest
+        if blob.resolve() != blob or blob.stat().st_size > 256*1024*1024:
+            raise ValueError('历史附件缓存无效')
+        _copy_checked(archive,'blobs/'+digest,blob,blob.stat().st_size,[digest])
+    archive.writestr('attachment-integrity.json',json.dumps(
+        {'sha256':hashes,'missing':missing,'cached':cached},ensure_ascii=False))
+    return hashes, missing
 
 
 def attach_files(conn, record_id, ids):
@@ -96,7 +183,10 @@ def attachment_router(get_db, require_session, data_dir, db_path):
                     with path.open('rb') as source, target.open('xb') as output:
                         created = True
                         shutil.copyfileobj(source, output)
+                    with target.open("rb") as stored:
+                        digest = file_digest(stored, "sha256").hexdigest()
                     conn.execute('INSERT INTO attachments(id,name,size) VALUES (?,?,?)', (key, name, size))
+                    conn.execute("INSERT INTO attachment_checks VALUES (?,?)",(key,digest))
             except (OSError, sqlite3.Error) as error:
                 if created and target:
                     try:
@@ -341,18 +431,16 @@ def attachment_router(get_db, require_session, data_dir, db_path):
                 source.backup(snapshot)
                 snapshot.row_factory = sqlite3.Row
                 attachment_root = root(snapshot)
-                snapshot.execute('DELETE FROM attachment_storage')
+                portable_copy(snapshot)
                 snapshot.commit()
                 if snapshot.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                     raise OSError('invalid database snapshot')
-                rows = snapshot.execute('SELECT id, name, size FROM attachments').fetchall()
+                rows = snapshot.execute('SELECT id, name, size, record_id FROM attachments').fetchall()
                 with ZipFile(archive, 'w') as backup:
+                    hashes, _ = archive_originals(snapshot,backup,data_dir,attachment_root,rows)
+                    snapshot.executemany("INSERT OR IGNORE INTO attachment_checks VALUES (?,?)",hashes.items())
+                    snapshot.commit()
                     backup.write(database, 'zhiji.db')
-                    for row in rows:
-                        stored = stored_file(attachment_root, row)
-                        if stored.stat().st_size != row['size']:
-                            raise OSError('attachment size mismatch')
-                        backup.write(stored, 'attachments/' + stored_name(row))
                     backup.writestr('attachments.json', json.dumps([dict(row) for row in rows], ensure_ascii=False, indent=2))
                     account = data_dir / 'account.sqlite3'
                     if account.is_file():
@@ -362,8 +450,14 @@ def attachment_router(get_db, require_session, data_dir, db_path):
                             if account_copy.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                                 raise OSError('invalid account snapshot')
                         backup.write(account_snapshot, account.name)
-                    backup.writestr('恢复说明.txt', '关闭知己后，先另存当前 data 目录。将备份里的 zhiji.db、attachments 文件夹（有附件时）和 account.sqlite3（如有）放到原 data 目录，再启动知己。恢复的数据库会使用默认附件目录。')
-        except (OSError, sqlite3.Error) as error:
+                    backup.writestr('恢复说明.txt', '关闭知己后，先另存当前 data 目录。将备份里的 zhiji.db、attachments 和 blobs 文件夹（如有）和 account.sqlite3（如有）放到原 data 目录，再启动知己。恢复的数据库会使用默认附件目录。')
+                with ZipFile(archive) as check:
+                    if check.testzip():
+                        raise OSError("备份压缩包校验失败")
+                with source:
+                    source.executemany("""INSERT OR IGNORE INTO attachment_checks
+                        SELECT id,? FROM attachments WHERE id=?""", ((h,k) for k,h in hashes.items()))
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError) as error:
             folder.cleanup()
             raise HTTPException(409, '无法生成完整备份，请检查附件是否齐全及磁盘空间。') from error
         return FileResponse(archive, media_type='application/zip', filename='知己-笔记与附件.zip', background=BackgroundTask(folder.cleanup))

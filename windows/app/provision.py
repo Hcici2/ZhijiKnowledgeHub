@@ -42,7 +42,7 @@ def snapshot(stage):
     if account.exists(): sqlcopy(account,stage/account.name)
     backup=PROFILE/'backups'
     backup.mkdir(exist_ok=True)
-    from attachments import stored_file,stored_name
+    from attachments import archive_originals, portable_copy
     path=backup/('upgrade-'+uuid.uuid4().hex+'.zip')
     temp=path.with_suffix('.partial')
     try:
@@ -51,7 +51,7 @@ def snapshot(stage):
             portable=stage/'portable.db'
             sqlcopy(snap,portable)
             with closing(sqlite3.connect(portable)) as db:
-                if 'attachment_storage' in tables: db.execute('delete from attachment_storage')
+                portable_copy(db)
                 db.commit()
             z.write(portable,'zhiji.db')
             for cfg in (PROFILE/'config').glob('*.json'):
@@ -63,26 +63,11 @@ def snapshot(stage):
             hashes={}
             baseline_path=PROFILE/'config/attachment-hashes.json'
             baseline=json.loads(baseline_path.read_text(encoding='utf-8')) if baseline_path.exists() else {}
-            for f in files:
-                original=inside(stored_file(source,f),source)
-                if not original.exists():
-                    identity={key:f[key] for key in ('id','record_id','name','size')}
-                    approved=next((item for item in approvals if item.get('attachment')==identity and item.get('reason') and item.get('confirmed_at')),None)
-                    if approved is None: raise RuntimeError('缺少未确认的附件原件：'+f['name'])
-                    missing.append(approved)
-                    continue
-                if original.stat().st_size!=f['size']: raise RuntimeError('原件大小不符，更新已取消')
-                with original.open('rb') as src,z.open('attachments/'+stored_name(f),'w',force_zip64=True) as dst:
-                    digest=hashlib.sha256()
-                    size=0
-                    for block in iter(lambda:src.read(1024*1024),b''):
-                        dst.write(block)
-                        digest.update(block)
-                        size+=len(block)
-                hashes[f['id']]=digest.hexdigest()
-                if size!=f['size'] or baseline.get(f['id'],hashes[f['id']])!=hashes[f['id']]:
-                    raise RuntimeError('原件校验失败：'+f['name'])
-            z.writestr('attachment-integrity.json',json.dumps({'sha256':hashes,'missing':missing},ensure_ascii=False))
+            try:
+                with closing(sqlite3.connect(portable)) as db:
+                    hashes,missing=archive_originals(db,z,data,source,files,baseline=baseline,approvals=approvals)
+            except (ValueError, OSError) as error:
+                raise RuntimeError("升级备份未通过附件完整性校验，更新已取消") from error
         with ZipFile(temp) as z:
             if z.testzip(): raise RuntimeError('升级备份损坏')
         temp.replace(path)

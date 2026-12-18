@@ -126,18 +126,48 @@ def originals(root,db):
     if not path.is_relative_to(root.resolve()):raise ValueError("附件存储不在隔离目录中，同步已停止")
     return path
 
+def restore_blobs(root, db):
+    """Repair old portable backups from originals. Keep damaged data for recovery."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='attachments'").fetchone():
+        return
+    from attachments import stored_file, sync_references
+    directory=originals(root,db)
+    missing={h for _,h in sync_references(db) if not blobs.verified(root,h).is_file()}
+    if not missing:return
+    for row in db.execute("SELECT * FROM attachments"):
+        path=stored_file(directory,row).resolve()
+        if path.parent!=directory or not path.is_file() or path.stat().st_size!=row["size"]:continue
+        with path.open("rb") as source:
+            h=hashlib.file_digest(source,"sha256").hexdigest()
+        if h in missing:
+            if blobs.ingest(root,path)!=h:raise ValueError("重建时附件已变化")
+            missing.remove(h)
+            if not missing:return
+    raise ValueError("缺少历史同步附件，请从完整备份恢复原件后重试")
+
+
 def note_files(root,db,local):
     from attachments import stored_file
     uid=note_uid(db,local)
     if not uid:return
     fs=[]
+    prev=db.execute("SELECT files FROM sync_files WHERE uid=?",(uid,)).fetchone()
+    previous=json.loads(prev[0]) if prev else []
+    known={uuid.UUID(f["id"]).hex:f["hash"] for f in previous}
+    checks=db.execute("SELECT 1 FROM sqlite_master WHERE name='attachment_checks'").fetchone()
     directory=originals(root,db)
     for row in db.execute("SELECT * FROM attachments WHERE record_id=? AND trashed_at IS NULL ORDER BY id",(local,)):
         p=stored_file(directory,row).resolve()
         if not p.is_relative_to(directory) or p.stat().st_size!=row["size"]:raise ValueError("原件不完整")
-        h=blobs.ingest(root,p);fs.append(dict(id=str(uuid.UUID(row["id"])),name=row["name"],hash=h))
-    prev=db.execute("SELECT files FROM sync_files WHERE uid=?",(uid,)).fetchone()
-    if fs==(json.loads(prev[0]) if prev else []):return
+        h=blobs.ingest(root,p)
+        key=uuid.UUID(row["id"])
+        if known.get(key.hex,h)!=h:raise ValueError("原件与上次同步的摘要不一致")
+        if checks:
+            db.execute("INSERT OR IGNORE INTO attachment_checks VALUES(?,?)",(row["id"],h))
+            if db.execute("SELECT sha256 FROM attachment_checks WHERE id=?",(row["id"],)).fetchone()[0]!=h:
+                raise ValueError("原件与备份摘要不一致")
+        fs.append(dict(id=str(key),name=row["name"],hash=h))
+    if fs==previous:return
     db.execute("INSERT OR REPLACE INTO sync_files VALUES(?,?)",(uid,json.dumps(fs,ensure_ascii=False)))
     db.execute("UPDATE records SET content=content WHERE id=?",(local,))
 
