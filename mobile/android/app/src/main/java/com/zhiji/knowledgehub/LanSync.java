@@ -166,7 +166,7 @@ final class LanSync {
         }finally{c.disconnect();}
     }
     static JSONObject rpc(SharedPreferences pref,String path,JSONObject body)throws Exception{
-        return request(pref.getString("host",""),pref.getInt("port",0),pref.getString("pin",""),path,pref.getString("token",""),body);
+        return request(pref.getString("host",""),pref.getInt("port",0),pref.getString("pin",""),path,LanCredentials.token(pref),body);
     }
     static boolean hasMissingBlobsOnLocal(SQLiteDatabase db,JSONObject doc)throws Exception{
         JSONArray files=doc.optJSONArray("files");if(files==null)return false;
@@ -281,7 +281,7 @@ final class LanSync {
         return hosts;
     }
     static boolean verifyAndRelocate(SQLiteDatabase db,SharedPreferences pref,String newHost,int newPort)throws Exception{
-        String pin=pref.getString("pin",""),token=pref.getString("token",""),library=get(db,"library","");
+        String pin=pref.getString("pin",""),token=LanCredentials.token(pref),library=get(db,"library","");
         if(pin.isEmpty()||token.isEmpty()||library.isEmpty())return false;
         JSONObject reply=request(newHost,newPort,pin,"/ping",token,new JSONObject().put("protocol",1));
         if(reply.optInt("protocol")!=1||!reply.optBoolean("ok")||!library.equals(reply.optString("library")))return false;
@@ -316,7 +316,7 @@ final class LanSync {
             JSONObject r=rpc(pref,path,body);
             set(db,"lastReachable",Long.toString(System.currentTimeMillis()));
             return r;
-        }catch(AuthException|ProtocolException fatal){
+        }catch(AuthException|ProtocolException|LanCredentials.Locked fatal){
             throw fatal;
         }catch(Exception first){
             if(rediscoverPeer(db,pref)){
@@ -331,31 +331,45 @@ final class LanSync {
         db.beginTransaction();try{install(db);LanObjects.install(db);ensureHistoryTable(db);db.setTransactionSuccessful();}finally{db.endTransaction();}
         String op=args.optString("op","status");SharedPreferences pref=ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE);
         if(op.equals("discover"))return new JSONObject().put("hosts",discover()).put("entries",discoverEntries());
+        SharedPreferences identity=ctx.getSharedPreferences("lan-identity",Context.MODE_PRIVATE);
+        boolean firstPair=get(db,"device","").isEmpty()&&!pref.contains("host")&&!LanCredentials.paired(pref);
+        if(!op.equals("forgetLocal")){
+            try{
+                LanCredentials.migrate(pref,identity);
+                if(!firstPair||identity.contains("key.sealed"))LanCredentials.identity(identity,false);
+                if(pref.contains("host")&&op.equals("status"))LanCredentials.token(pref);
+            }catch(LanCredentials.Locked|ClassCastException invalid){
+                LanCredentials.Locked locked=new LanCredentials.Locked();
+                if(!op.equals("status"))throw locked;
+                return status(ctx,db,pref).put("notice",locked.getMessage()).put("auto",false)
+                    .put("peerOnline",false).put("state",pref.contains("host")?"offline":"unpaired");
+            }
+        }
         if(op.equals("pair")){
             String[] v=args.getString("invite").trim().split("\\|",-1);
             if(v.length!=5||!v[0].equals("ZH1")||v[4].isEmpty())throw new IOException("请粘贴或扫描电脑显示的完整配对串");
             int port=Integer.parseInt(v[2]);
-            SharedPreferences identity=ctx.getSharedPreferences("lan-identity",Context.MODE_PRIVATE);
-            String proof=identity.getString("key","");
-            if(proof.isEmpty()){byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);proof=Vault.hex(secret);
-                if(!identity.edit().putString("key",proof).commit())throw new IOException("设备身份保存失败");}
+            if(pref.contains("host"))throw new IOException("请先解除当前配对");
+            String proof=LanCredentials.identity(identity,firstPair);
             String model=(Build.MODEL!=null&&!Build.MODEL.trim().isEmpty())?Build.MODEL.trim():"Android 设备";
             JSONObject result=request(v[1],port,v[3],"/pair","",new JSONObject().put("protocol",1).put("code",v[4]).put("identity",proof).put("deviceName",model));
             if(result.optInt("protocol")!=1)throw new ProtocolException("同步协议版本不兼容，已拒绝配对");
             String library=result.getString("library"),known=get(db,"library","");
             if(!known.isEmpty()&&!known.equals(library))throw new IOException("此测试资料库已绑定其他电脑资料库");
-            set(db,"library",library);set(db,"device",result.getString("device"));set(db,"notice","");set(db,"lastReachable",Long.toString(System.currentTimeMillis()));
-            if(!pref.edit().putString("host",v[1]).putInt("port",port).putString("pin",v[3]).putString("device",result.getString("device"))
-                .putString("token",result.getString("token")).putBoolean("auto",true).putBoolean("autoReconnect",true)
-                .putBoolean("wifiOnlyAttachments",true).commit())throw new IOException("无法保存配对");
+            String device=result.getString("device");
+            if(!LanCredentials.bind(pref.edit(),v[3],device,result.getString("token"))
+                .putString("host",v[1]).putInt("port",port).putString("pin",v[3]).putString("device",device)
+                .putBoolean("auto",true).putBoolean("autoReconnect",true).putBoolean("wifiOnlyAttachments",true)
+                .commit())throw new IOException("无法保存配对");
+            set(db,"library",library);set(db,"device",device);set(db,"notice","");set(db,"lastReachable",Long.toString(System.currentTimeMillis()));
             recordHistory(db,true,"完成安全配对");
         }else if(op.equals("ping")){
-            if(!pref.contains("token"))return status(ctx,db,pref);
+            if(!LanCredentials.paired(pref))return status(ctx,db,pref);
             try{
                 JSONObject r=rpcWithReconnect(db,pref,"/ping",new JSONObject().put("protocol",1));
                 if(r.optInt("protocol")!=1||!r.optBoolean("ok"))throw new ProtocolException("同步协议不兼容");
                 set(db,"lastReachable",Long.toString(System.currentTimeMillis()));
-            }catch(AuthException|ProtocolException fatal){
+            }catch(AuthException|ProtocolException|LanCredentials.Locked fatal){
                 throw fatal;
             }catch(Exception offline){
                 set(db,"lastReachable","0");
@@ -366,7 +380,7 @@ final class LanSync {
             if(!args.has("id")&&res.has("items"))set(db,"conflictCount",Integer.toString(res.getJSONArray("items").length()));
             return res;
         }else if(op.equals("forget")){
-            if(!pref.contains("token"))throw new IOException("当前未配对");
+            if(!LanCredentials.paired(pref))throw new IOException("当前未配对");
             JSONObject revoked;
             try{revoked=rpcWithReconnect(db,pref,"/unpair",new JSONObject().put("protocol",1));}
             catch(Exception e){throw new IOException("未能撤销电脑端授权（电脑可能离线或已撤销）："+e.getMessage(),e);}
@@ -391,7 +405,7 @@ final class LanSync {
             if(args.has("wifiOnlyAttachments"))ed.putBoolean("wifiOnlyAttachments",args.optBoolean("wifiOnlyAttachments",true));
             if(!ed.commit())throw new IOException("无法保存同步偏好");
         }else if(op.equals("exchange")){
-            if(!pref.contains("token"))throw new IOException("请先配对");
+            if(!LanCredentials.paired(pref))throw new IOException("请先配对");
             String reason=args.optString("reason","manual");
             boolean success=false;
             String summary="同步未完成";

@@ -13,9 +13,10 @@ import org.robolectric.annotation.*;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk=28,manifest=Config.NONE)
+@Config(sdk=28,manifest=Config.NONE,shadows=LanCredentialsTest.KeyFixture.class,instrumentedPackages="com.zhiji.knowledgehub")
 @SQLiteMode(SQLiteMode.Mode.LEGACY)
 public class LanTest {
+    @Before public void installTestKey(){LanCredentialsTest.KeyFixture.reset();}
     static JSONObject note(String id,String body)throws Exception{
         return new JSONObject().put("id",id).put("body",body).put("title","同步演练").put("category","学习").put("tags","合成").put("created",100000).put("updated",200000).put("deleted",0);
     }
@@ -38,6 +39,7 @@ public class LanTest {
             Vault.remember(db,id,note(id,"历史版本正文").toString());
             Desk.command(db,"task",new JSONObject().put("title","保留任务").put("note",id),new Desk.Clock(10000,10,1));
             LanSync.set(db,"library","11111111-1111-4111-a111-111111111111");
+            ctx.getSharedPreferences("lan-identity",Context.MODE_PRIVATE).edit().putString("key","3".repeat(64)).commit();
             // Simulate existing pairing pointing to an unreachable private LAN port
             ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE).edit()
                 .putString("host","192.168.254.254").putInt("port",1).putString("pin","0".repeat(64))
