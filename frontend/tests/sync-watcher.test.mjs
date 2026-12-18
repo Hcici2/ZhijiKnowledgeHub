@@ -224,3 +224,97 @@ test('failed refresh retries the same version',async()=>{
     assert.equal(count,2)
   }finally{watcher.stop()}
 })
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('首次状态请求失败后自动退避，成功后恢复常规轮询并检查遗漏更新', async () => {
+  const clock = createFakeClock()
+  const seen = []
+  let count = 0
+  const watcher = createSyncWatcher({
+    fetchStatus: async () => {
+      if (++count < 4) throw Error('offline')
+      return makeStatus({ data_version: 2 })
+    },
+    isDraftProtected: () => false,
+    onRemoteChangeSafe: v => seen.push(v),
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  })
+  watcher.start()
+  await settle()
+  for (const expected of [4000, 8000, 16000, 4000]) {
+    assert.equal(clock.timers.size, 1)
+    assert.equal([...clock.timers.values()][0].ms, expected)
+    clock.tickAll()
+    await settle()
+  }
+  assert.deepEqual(seen, [2])
+  watcher.stop()
+  assert.equal(clock.timers.size, 0)
+})
+
+test('初次探测错误持续退避有上限，显式关闭和退出时取消所有重试', async () => {
+  const clock = createFakeClock()
+  let calls = 0
+  const w = createSyncWatcher({
+    fetchStatus: async () => { calls++; throw Error('offline') },
+    onRemoteChangeSafe() {}, isDraftProtected: () => false,
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  })
+  w.start()
+  await settle()
+  for (let i = 0; i < 20; i++) { clock.tickAll(); await settle() }
+  assert.equal(calls, 21)
+  assert.equal([...clock.timers.values()][0].ms, 60000)
+  w.ingestStatus(makeStatus({ enabled: false, running: false }))
+  assert.equal(clock.timers.size, 0)
+  assert.equal(await w.pollNow(), false)
+  assert.equal(clock.timers.size, 0)
+  w.stop()
+  w.start()
+  await settle()
+  assert.equal([...clock.timers.values()][0].ms, 4000)
+  w.stop()
+  clock.tickAll()
+  assert.equal(clock.timers.size, 0)
+})
+
+test('较早轮询的迟到结果不重新开启已关闭的同步', async () => {
+  const clock = createFakeClock()
+  const late = Promise.withResolvers()
+  const w = createSyncWatcher({
+    fetchStatus: () => late.promise,
+    onRemoteChangeSafe() {}, isDraftProtected: () => false,
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  })
+  w.start()
+  w.ingestStatus(makeStatus({ enabled: false, running: false }))
+  late.resolve(makeStatus())
+  await settle()
+  assert.equal(clock.timers.size, 0)
+  assert.equal(w.getState().status.enabled, false)
+  w.stop()
+})
+
+test('新版本已排队时旧请求失败，最新刷新成功后没有过期重试', async () => {
+  const clock = createFakeClock()
+  const late = Promise.withResolvers()
+  const seen = []
+  const w = createSyncWatcher({
+    fetchStatus: async () => makeStatus(),
+    onRemoteChangeSafe: v => { seen.push(v); if (v === 1) return late.promise },
+    isDraftProtected: () => false,
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer
+  })
+  w.start()
+  await settle()
+  w.ingestStatus(makeStatus({data_version: 1}))
+  w.ingestStatus(makeStatus({data_version: 2}))
+  late.reject(Error('failed'))
+  await settle()
+  w.ingestStatus(makeStatus({data_version: 2}))
+  await settle()
+  assert.deepEqual(seen, [1, 2])
+  assert.equal(w.getState().deferredVersion, null)
+  w.stop()
+})

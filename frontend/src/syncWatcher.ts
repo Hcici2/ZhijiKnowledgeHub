@@ -23,7 +23,7 @@ export interface SyncWatcherState {
 }
 
 export interface SyncWatcher {
-  start: () => void
+  start: (catchUp?: boolean) => void
   stop: () => void
   pollNow: () => Promise<boolean>
   ingestStatus: (status: SyncStatus) => void
@@ -39,6 +39,9 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
   let running = false
   let sessionGen = 0
   let timerHandle: unknown = null
+  let timerDelay = 0
+  let probeFailures = 0
+  let statusEpoch = 0
   let pollInFlight = false
   let refreshInFlight = false
   let refreshQueuedVersion: number | null = null
@@ -54,11 +57,18 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
     }
   }
 
-  function ensureTimer() {
-    if (!running || timerHandle !== null) return
+  function ensureTimer(delay = intervalMs) {
+    if (!running || (timerHandle !== null && timerDelay === delay)) return
+    stopTimer()
+    timerDelay = delay
+    const generation = sessionGen
     timerHandle = scheduleInterval(() => {
-      void pollNow()
-    }, intervalMs)
+      if (running && generation === sessionGen) void pollNow()
+    }, delay)
+  }
+
+  function needsProbe(status: SyncStatus | null) {
+    return !status || (status.enabled && (status.running || status.auto_reconnect))
   }
 
   async function runSafeRefresh(version: number, status: SyncStatus, gen: number): Promise<void> {
@@ -90,6 +100,8 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
               if (gen === sessionGen) options.onError?.(error)
             })
           } else {
+            // A queued newer snapshot supersedes a failed older refresh.
+            deferredVersion = null
             void runSafeRefresh(nextVer, nextStatus, gen)
           }
         }
@@ -113,10 +125,13 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
   function ingestStatus(status: SyncStatus) {
     if (!running) return
     const gen = sessionGen
+    statusEpoch++
+    const missedBaseline = lastStatus === null && probeFailures > 0
+    probeFailures = 0
     lastStatus = status
     options.onStatus?.(status)
 
-    if (status.enabled && status.running) {
+    if (needsProbe(status)) {
       ensureTimer()
     } else {
       stopTimer()
@@ -124,6 +139,10 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
 
     if (lastDataVersion === null) {
       lastDataVersion = status.data_version
+      // Data may have changed while the very first status request was offline.
+      if (missedBaseline && status.enabled && status.data_version > 0) {
+        handleDataVersionChange(status.data_version, status, gen)
+      }
       return
     }
 
@@ -140,14 +159,19 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
   async function pollNow(): Promise<boolean> {
     if (!running || pollInFlight) return false
     const gen = sessionGen
+    const epoch = statusEpoch
     pollInFlight = true
     try {
       const status = await options.fetchStatus()
-      if (!running || gen !== sessionGen) return false
+      if (!running || gen !== sessionGen || epoch !== statusEpoch) return false
       ingestStatus(status)
       return true
     } catch (error) {
-      if (running && gen === sessionGen) {
+      if (running && gen === sessionGen && epoch === statusEpoch) {
+        if (needsProbe(lastStatus)) {
+          ensureTimer(Math.min(intervalMs * 2 ** probeFailures, 60_000))
+          probeFailures = Math.min(probeFailures + 1, 16)
+        }
         options.onError?.(error)
       }
       return false
@@ -169,11 +193,12 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
     return true
   }
 
-  function start() {
+  function start(catchUp = false) {
     if (running) return
     running = true
     sessionGen += 1
     stopTimer()
+    probeFailures = catchUp ? 1 : 0
     pollInFlight = false
     refreshInFlight = false
     refreshQueuedVersion = null
@@ -188,6 +213,7 @@ export function createSyncWatcher(options: SyncWatcherOptions): SyncWatcher {
     running = false
     sessionGen += 1
     stopTimer()
+    probeFailures = 0
     pollInFlight = false
     refreshInFlight = false
     refreshQueuedVersion = null

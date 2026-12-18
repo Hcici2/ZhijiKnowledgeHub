@@ -1,0 +1,70 @@
+// Run after npm run build. Every URL is fulfilled locally, including simulated outages.
+const { chromium } = require(process.env.ZHIJI_PW || 'playwright')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const dist = path.resolve(__dirname, '../dist')
+const origin = 'http://127.0.0.1:19977'
+
+async function scenario(browser, outage) {
+  const page = await browser.newPage({serviceWorkers: 'block'})
+  const counts = {health: 0, status: 0, list: 0}
+  const errors = []
+  page.on('pageerror', error => errors.push(String(error)))
+  const status = {
+    enabled: true, running: true, protocol: 1, auto_sync: true, auto_reconnect: true,
+    state: 'listening', devices: [], history: [], data_version: 0, available_addresses: []
+  }
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== origin) return route.abort()
+    const key = url.pathname
+    if (key === '/' || /^\/assets\/[a-z0-9_.-]+$/i.test(key)) {
+      return route.fulfill({ path: path.join(dist, key === '/' ? 'index.html' : key) })
+    }
+    const send = json => route.fulfill({json})
+    if (key === '/api/auth/status') return send({ authenticated: true })
+    if (key === '/api/health') {
+      if (++counts.health === 1 && outage === 'health') return route.abort()
+      return send({sync_integrated: true})
+    }
+    if (key === '/api/sync/status') {
+      if (++counts.status === 1 && outage === 'status') return route.abort()
+      return send(status)
+    }
+    if (key === '/api/records/search') {
+      counts.list++
+      return send({ success: true, records: [], page: 1, total: 0 })
+    }
+    return send({categories: [], searches: [], active: null, now: 100})
+  })
+  try {
+    await page.goto(origin)
+    await waitFor(() => counts.list && counts.status >= (outage === 'status' ? 2 : 1), counts)
+    assert.equal(counts.list, 1)
+    status.data_version++
+    await waitFor(() => counts.list > 1, counts)
+    const checks = counts.status
+    await waitFor(() => counts.status > checks, counts)
+    assert.equal(counts.list, 2, 'unchanged version must not issue another reload')
+    assert.deepEqual(errors, [])
+    console.log(outage, counts)
+  } finally {
+    await page.close()
+  }
+}
+
+async function waitFor(done, counts) {
+  const deadline = Date.now() + 7500
+  while (!done()) {
+    assert.ok(Date.now() < deadline, JSON.stringify(counts))
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+}
+
+;(async () => {
+  const browser = await chromium.launch({channel: 'msedge'})
+  try {
+    await scenario(browser, 'health')
+    await scenario(browser, 'status')
+  } finally { await browser.close() }
+})().catch(error => { console.error(error); process.exitCode = 1 })

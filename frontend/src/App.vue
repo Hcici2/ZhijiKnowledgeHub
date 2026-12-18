@@ -3679,12 +3679,36 @@ const syncWatcher = createSyncWatcher({
   intervalMs: 4000
 })
 
-watch([authState, syncIntegratedAvailable], ([auth, integrated]) => {
-  if (auth === 'ready' && integrated) {
-    syncWatcher.start()
-  } else {
+// Capability discovery happens before the authenticated watcher starts.
+// A transient health failure must not permanently disable the sync center.
+watch(authState, (auth, _, onCleanup) => {
+  if (auth !== 'ready') return
+  let cancelled = false
+  let delay = 4000
+  let retry: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    cancelled = true
+    clearTimeout(retry)
     syncWatcher.stop()
+    syncIntegratedAvailable.value = false
+    syncLabAvailable.value = false
+  })
+  async function discoverSync() {
+    try {
+      const response = await fetch('/api/health')
+      if (!response.ok) throw new Error()
+      const health = await response.json()
+      if (cancelled) return
+      syncIntegratedAvailable.value = health.sync_integrated === true
+      syncLabAvailable.value = health.sync_lab === true
+      if (syncIntegratedAvailable.value) syncWatcher.start(retry !== undefined)
+    } catch {
+      if (cancelled) return
+      retry = setTimeout(discoverSync, delay)
+      delay = Math.min(delay * 2, 60_000)
+    }
   }
+  void discoverSync()
 })
 
 watch(editingTaskId, (nextId, prevId) => {
@@ -3702,10 +3726,6 @@ function handleSyncVisibilityChange() {
 const nativeHost = typeof window === 'undefined' ? undefined : (window as Window & {chrome?:{webview?:{postMessage:(s:string)=>void}}}).chrome?.webview
 const desktopVersion = ref('')
 onMounted(() => {
-  fetch('/api/health').then(r=>r.json()).then(r=>{
-    syncIntegratedAvailable.value=r.sync_integrated===true
-    syncLabAvailable.value=r.sync_lab===true
-  }).catch(()=>{})
   if(nativeHost){
     Object.assign(window, {
       zhijiDesktopDirty: () => hasUnsavedDrafts() || captureBusy.value || isSavingEdit.value || attachmentUploadBusy.value || templateEditing.value || editingTaskId.value !== null,
