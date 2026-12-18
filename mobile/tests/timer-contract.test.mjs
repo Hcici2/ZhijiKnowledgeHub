@@ -29,7 +29,7 @@ test('adjudicated overlap, duplicate interval ID, closed-only, and active monoto
   const copy=run('3',200000,210000)
   copy.intervals[0].id=manual.intervals[0].id
   const active={kind:'active',id:'4',task:'a',intervals:[{id:'4-i',start:t+300000,work:true,elapsed:401000,boot:1,device:'phone'}]}
-  const {today,byTask}=summarizeRuns([manual,run('1',0,120000),copy,active],clock,day)
+  const {today,byTask}=summarizeRuns([manual,run('1',0,120000),copy,active],{...clock,elapsed:clock.elapsed+0.75},day)
   assert.equal(today,259000)
   assert.equal(byTask.get('a'),219000)
   assert.equal(byTask.get('b'),40000)

@@ -27,7 +27,7 @@ export function summarizeRuns(runs,clock,day) {
     if(r.deleted || r.statisticsHeld || !['run','active'].includes(r.kind))continue
     for(const s of r.intervals) {
       if(s.work!==true)continue
-      const stop=s.end ?? (r.kind==='active' ? s.start+intervalLength(s,clock) : null)
+      const stop=s.end ?? (r.kind==='active' ? s.start+Math.floor(intervalLength(s,clock)) : null)
       if(Number.isSafeInteger(s.start) && s.start>=0 && Number.isSafeInteger(stop) && stop>s.start)
         spans.push({start:s.start,stop,task:r.task,run:r.id,id:s.id||''})
     }
