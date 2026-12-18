@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { vault } from './store.js'
-import { validateInvite, classifySyncError, describeUnpairResult } from './syncState.js'
+import { validateInvite, classifySyncError, describeUnpairResult, parsePendingCount } from './syncState.js'
 
 function describe(item) {
   if (!item) return '暂无对应记录'
@@ -54,7 +54,10 @@ async function action(op, extra = {}) {
   try {
     if (op === 'exchange') {
       const done = await coordinator.trigger({manual:true,reason:'manual'})
-      if(done?.peer)msg.value=done.pending?"仍有本机修改待发送":"本轮同步完成"
+      if (done?.peer) {
+        const count = parsePendingCount(done)
+        msg.value = count === null ? '暂时无法确认本机待发送数量' : count ? '仍有本机修改待发送' : '本轮同步完成'
+      }
       return
     }
     const result = await vault.lan({ op, ...extra })

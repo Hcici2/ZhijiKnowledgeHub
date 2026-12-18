@@ -6,6 +6,7 @@ import {
   classifySyncError,
   describeUnpairResult,
   parsePendingCount,
+  parseConflictCount,
   parseLastSuccessAt,
   formatPendingCount,
   formatLastSyncTime,
@@ -578,4 +579,22 @@ test('pairing and revocation are never sync receipts',()=>{
     history:[{ok:true,at:1765180800000,summary:'完成安全配对'}]})
   assert.equal(s.lastSuccessAt,null)
   assert.doesNotMatch(s.detail,/已同步/)
+})
+
+test('S23 数量只接受非负安全整数与 ASCII 十进制数字，不猜测未知值', () => {
+  const samples = [0, 7, '023', '0', Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER),
+    false, true, {}, [], [1], null, undefined, NaN, Infinity, '', ' ', ' 0', '5 ', '4.5', '0x20', '2e3',
+    '+1', '-1', 3.2, -5, 9007199254740992, '9007199254740992', '１２', Symbol('1'), 1n, '2\n']
+  for (const [index, value] of samples.entries()) {
+    const expected = index < 6 ? Number(value) : null
+    for (const name of ['pending', 'pendingCount']) assert.equal(parsePendingCount({ [name]:value }), expected)
+    for (const name of ['conflictCount', 'conflicts']) assert.equal(parseConflictCount({ [name]:value }), expected)
+    assert.equal(formatPendingCount(value), expected === null ? '未知' : expected + ' 条')
+  }
+  assert.equal(parsePendingCount({ get pending() { throw Error('offline') } }), null)
+  assert.equal(parseConflictCount({ get conflicts() { throw Error('offline') } }), null)
+  assert.equal(parsePendingCount({pending:null,pendingCount:3}),null)
+  assert.equal(parseConflictCount({conflictCount:'',conflicts:0}),null)
+  assert.equal(formatRetryDelay(5000),'5 秒后重试')
+  assert.equal(formatRetryDelay('120000'),'2 分钟后重试')
 })

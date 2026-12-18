@@ -104,26 +104,27 @@ function parsePositiveTimestamp(value) {
   return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null
 }
 
-export function parsePendingCount(status) {
+function parseCount(value) {
+  if (typeof value === 'string' && /^[0-9]+$/.test(value)) value = Number(value)
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function readCount(status, primary, alias) {
   if (!status || typeof status !== 'object') return null
-  if (Object.prototype.hasOwnProperty.call(status, 'pending')) {
-    return parseNonNegativeInt(status.pending)
+  try {
+    if (Object.prototype.hasOwnProperty.call(status,primary)) return parseCount(status[primary])
+    return Object.prototype.hasOwnProperty.call(status,alias) ? parseCount(status[alias]) : null
+  } catch {
+    return null
   }
-  if (Object.prototype.hasOwnProperty.call(status, 'pendingCount')) {
-    return parseNonNegativeInt(status.pendingCount)
-  }
-  return null
+}
+
+export function parsePendingCount(status) {
+  return readCount(status,'pending','pendingCount')
 }
 
 export function parseConflictCount(status) {
-  if (!status || typeof status !== 'object') return null
-  if (Object.prototype.hasOwnProperty.call(status, 'conflictCount')) {
-    return parseNonNegativeInt(status.conflictCount)
-  }
-  if (Object.prototype.hasOwnProperty.call(status, 'conflicts')) {
-    return parseNonNegativeInt(status.conflicts)
-  }
-  return null
+  return readCount(status,'conflictCount','conflicts')
 }
 
 export function parseLastSuccessAt(status) {
@@ -148,7 +149,7 @@ export function parseLastSuccessAt(status) {
 }
 
 export function formatPendingCount(pendingCount, unknownText = '未知') {
-  const count = parseNonNegativeInt(pendingCount)
+  const count = parseCount(pendingCount)
   if (count == null) return unknownText
   return `${count} 条`
 }

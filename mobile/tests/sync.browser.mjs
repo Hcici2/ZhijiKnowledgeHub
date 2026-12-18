@@ -36,7 +36,7 @@ try {
         if(name==='lockSetting')return {enabled:false}
         if(name==='desk')return {rows:[],wall:Date.now()}
         if(data.op==='settings')Object.assign(status,data)
-        if(data.op==='exchange')status.pending=0
+        if(data.op==='exchange')status.pending=window.malformedCount ? ' ' : '0'
         if(data.op==='conflicts')return data.id?{kind:'note',id:'x',current:{body:'电脑上的旧版本'},incoming:{body:'来自手机的长段落'.repeat(80)}}:{items:['x']}
         return {...status}
       }}
@@ -52,6 +52,9 @@ try {
   }
   await page.getByText('立即同步',{exact:true}).click()
   await page.getByText('本轮同步完成').waitFor()
+  await page.evaluate(()=>{window.malformedCount=true})
+  await page.getByText('立即同步',{exact:true}).click()
+  await page.getByText('暂时无法确认本机待发送数量').waitFor()
   await page.getByText('查看本机冲突').click()
   await page.getByText('比较修改 1').click()
   await page.getByText(/来自手机的长段落/).first().waitFor()
