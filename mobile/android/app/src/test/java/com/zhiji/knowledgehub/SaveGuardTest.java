@@ -44,6 +44,10 @@ public class SaveGuardTest {
             JSONObject orig=LanTest.note(id,"原文");
             JSONObject remote=LanTest.note(id,"异端同秒修改");
             JSONObject mine=LanTest.note(id,"本地未提交");
+            ui.getSharedPreferences("privacy",Context.MODE_PRIVATE).edit().putBoolean("lock",true).commit();
+            assertFalse(save(store,orig,JSONObject.NULL).saved);
+            assertNull(Vault.previous(db.getReadableDatabase(),id));
+            ui.onActivityResult(7312,android.app.Activity.RESULT_OK,null);
             assertTrue(save(store,orig,JSONObject.NULL).saved);
             assertTrue(save(store,remote,orig).saved);
             assertFalse(save(store,mine,orig).saved);

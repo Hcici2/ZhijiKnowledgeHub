@@ -63,9 +63,16 @@ public class KnowledgeStore extends Plugin {
         }
         super.handleOnDestroy();
     }
+    private boolean allowed(PluginCall call){
+        if(getActivity() instanceof MainActivity && ((MainActivity)getActivity()).accessible())return true;
+        call.reject("知己已锁定，请先解锁再重试");
+        return false;
+    }
     private final java.util.concurrent.ExecutorService syncWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     @PluginMethod public void lan(PluginCall call){
+        if(!allowed(call))return;
         syncWorker.execute(()->{try{
+            if(!allowed(call))return;
             LanSync.progress.set((label,percent)->{
                 JSObject event=new JSObject();
                 event.put("reason","progress");event.put("transfer",label);event.put("transferPercent",percent);
@@ -75,15 +82,18 @@ public class KnowledgeStore extends Plugin {
             catch(Exception e){call.reject("局域网同步未完成："+e.getMessage(),e);}finally{LanSync.progress.remove();}});
     }
     @PluginMethod public void desk(PluginCall call){
+        if(!allowed(call))return;
         try{call.resolve(new JSObject(DeskAlarm.process(getContext(),helper.getWritableDatabase(),call.getString("op","read"),call.getData()).toString()));}
         catch(Exception e){call.reject("任务操作未完成："+e.getMessage(),e);}
     }
     @PluginMethod public void collectUnused(PluginCall call){
+        if(!allowed(call))return;
         SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
         try{JSObject r=new JSObject();r.put("count",Vault.collectUnused(db));db.setTransactionSuccessful();call.resolve(r);}
         catch(Exception e){call.reject("无法清理，请检查资料完整性",e);}finally{db.endTransaction();}
     }
     @PluginMethod public void reminders(PluginCall call){
+        if(!allowed(call))return;
         if(android.os.Build.VERSION.SDK_INT>=33 && !DeskAlarm.allowed(getContext()))
             getActivity().runOnUiThread(()->getActivity().requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},718));
         call.resolve();
@@ -106,6 +116,15 @@ public class KnowledgeStore extends Plugin {
         return result;
     }
     @PluginMethod public void read(PluginCall call) {
+        MainActivity ui=(MainActivity)getActivity();
+        if(!ui.accessible()){
+            ui.readWhenUnlocked(()->getBridge().execute(()->readUnlocked(call)));
+            return;
+        }
+        readUnlocked(call);
+    }
+    private void readUnlocked(PluginCall call){
+        if(!allowed(call))return;
         try {call.resolve(snapshot(helper.getReadableDatabase()));}
         catch(Exception e){call.reject("读取资料库失败",e);}
     }
@@ -157,6 +176,7 @@ public class KnowledgeStore extends Plugin {
             throw new IOException("笔记已更新，请保留草稿并比较最新内容");
     }
     @PluginMethod public void write(PluginCall call) {
+        if(!allowed(call))return;
         try {
             SQLiteDatabase db=helper.getWritableDatabase();
             JSONArray rows=call.getArray("notes");
@@ -199,6 +219,7 @@ public class KnowledgeStore extends Plugin {
         } catch(Exception e){call.reject("资料写入失败："+e.getMessage(),e);}
     }
     @PluginMethod public void exportFile(PluginCall call){
+        if(!allowed(call))return;
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/json").putExtra(Intent.EXTRA_TITLE,"知己笔记备份.json");
         startActivityForResult(call,intent,"fileChosen");
@@ -206,16 +227,21 @@ public class KnowledgeStore extends Plugin {
     @ActivityCallback private void fileChosen(PluginCall call, ActivityResult result){
         if(call==null)return;
         if(result.getResultCode()!=Activity.RESULT_OK){call.reject("已取消导出");return;}
+        ((MainActivity)getActivity()).whenAccessible(()->getBridge().execute(()->{
+        if(!allowed(call))return;
         try(OutputStream out=getContext().getContentResolver().openOutputStream(result.getData().getData(),"wt")){
             out.write(call.getString("text").getBytes(StandardCharsets.UTF_8));
         }catch(Exception e){call.reject("写入备份文件失败",e);return;}
         call.resolve();
+        }),()->call.reject("已取消身份验证，文件未写入"));
     }
     @PluginMethod public void history(PluginCall call){
+        if(!allowed(call))return;
         try{JSObject r=new JSObject();r.put("rows",Vault.revisions(helper.getReadableDatabase(),call.getString("id")));call.resolve(r);}
         catch(Exception e){call.reject("历史读取失败",e);}
     }
     @PluginMethod public void openAttachment(PluginCall call){
+        if(!allowed(call))return;
         try{
             String hash=call.getString("hash","");
             if(!hash.matches("[0-9a-f]{64}"))throw new IOException("附件标识无效");
@@ -232,6 +258,7 @@ public class KnowledgeStore extends Plugin {
         }catch(Exception e){call.reject("无法打开附件，可选择导出："+e.getMessage(),e);}
     }
     @PluginMethod public void choose(PluginCall call){
+        if(!allowed(call))return;
         String op=call.getString("op");
         boolean save="backup".equals(op)||"saveFile".equals(op);
         if(!save && !"restore".equals(op) && !"attach".equals(op)){call.reject("不支持的操作");return;}
@@ -246,6 +273,7 @@ public class KnowledgeStore extends Plugin {
         if(result.getResultCode()!=Activity.RESULT_OK||result.getData()==null){call.reject("已取消");return;}
         android.net.Uri uri=result.getData().getData();
         ((MainActivity)getActivity()).whenAccessible(()->getBridge().execute(()->{
+            if(!allowed(call))return;
             SQLiteDatabase db=helper.getWritableDatabase();String op=call.getString("op");
             try{
                 String recovered="";
@@ -303,6 +331,7 @@ public class KnowledgeStore extends Plugin {
         }),()->call.reject("已取消身份验证，文件操作未执行"));
     }
     @PluginMethod public void draftReceived(PluginCall call){
+        if(!allowed(call))return;
         helper.getWritableDatabase().delete("meta","name='recoveredDraft' AND value=?",new String[]{call.getString("draft","")});call.resolve();
     }
     @PluginMethod public void lockSetting(PluginCall call){

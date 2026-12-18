@@ -29,15 +29,35 @@ public class MainActivity extends BridgeActivity {
             }
         });
     }
-    private Runnable afterUnlock, afterCancel;
+    private final java.util.ArrayList<Runnable> afterUnlock=new java.util.ArrayList<>();
+    private final java.util.ArrayList<Runnable> afterCancel=new java.util.ArrayList<>();
+    private final java.util.ArrayList<Runnable> coldReads=new java.util.ArrayList<>();
+    boolean accessible(){return !isFinishing()&&!isDestroyed()&&(!protectedLibrary()||unlocked);}
+    void readWhenUnlocked(Runnable action){
+        runOnUiThread(()->{
+            if(accessible())action.run();
+            else if(!isFinishing()&&!isDestroyed()){
+                coldReads.add(action);
+                shield();
+            }
+        });
+    }
+    private void settle(boolean success){
+        java.util.ArrayList<Runnable> callbacks=new java.util.ArrayList<>(success?afterUnlock:afterCancel);
+        afterUnlock.clear();afterCancel.clear();
+        if(success){callbacks.addAll(coldReads);coldReads.clear();}
+        for(Runnable callback:callbacks)callback.run();
+    }
     void whenAccessible(Runnable action,Runnable cancelled){
         runOnUiThread(()->{
-            if(!protectedLibrary()||unlocked){action.run();return;}
-            afterUnlock=action;afterCancel=cancelled;shield();if(!checking)authenticate();
+            if(accessible()){action.run();return;}
+            if(isFinishing()||isDestroyed()){cancelled.run();return;}
+            afterUnlock.add(action);afterCancel.add(cancelled);shield();if(!checking)authenticate();
         });
     }
     private android.widget.FrameLayout cover;
-    private boolean checking=false, unlocked=false;
+    private boolean checking=false;
+    private volatile boolean unlocked=false;
     private com.getcapacitor.PluginCall pending;
     private static final int CREDENTIAL=7312;
     boolean protectedLibrary(){return getSharedPreferences("privacy",MODE_PRIVATE).getBoolean("lock",false);}
@@ -63,11 +83,19 @@ public class MainActivity extends BridgeActivity {
         if(checking){call.reject("正在验证身份");return;}
         pending=call;authenticate();
     }
+    android.content.Intent credentialIntent(){
+        android.app.KeyguardManager manager=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        return manager.createConfirmDeviceCredentialIntent("知己","验证系统锁屏凭据后访问本机资料");
+    }
     private void authenticate(){
         if(checking)return;
-        android.app.KeyguardManager manager=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
-        android.content.Intent intent=manager.createConfirmDeviceCredentialIntent("知己","验证系统锁屏凭据后访问本机资料");
-        if(intent==null){if(pending!=null)pending.reject("请先设置系统锁屏密码");pending=null;return;}
+        android.content.Intent intent=credentialIntent();
+        if(intent==null){
+            if(pending!=null)pending.reject("请先设置系统锁屏密码");
+            pending=null;
+            if(protectedLibrary())settle(false);
+            return;
+        }
         checking=true;startActivityForResult(intent,CREDENTIAL);
     }
     @Override protected void onActivityResult(int request,int result,android.content.Intent data){
@@ -84,10 +112,10 @@ public class MainActivity extends BridgeActivity {
             if(getBridge()!=null)getBridge().getWebView().setVisibility(android.view.View.VISIBLE);
             if(protectedLibrary())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
             else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-            Runnable next=afterUnlock;afterUnlock=null;afterCancel=null;if(next!=null)next.run();
+            settle(true);
         }else{
             if(pending!=null)pending.reject("已取消身份验证");
-            Runnable cancel=afterCancel;afterUnlock=null;afterCancel=null;if(cancel!=null)cancel.run();
+            settle(false);
         }
         pending=null;
     }
