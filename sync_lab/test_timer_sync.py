@@ -29,6 +29,7 @@ class TimerSync(unittest.TestCase):
         self.path = api.DB_PATH
         self.assertEqual(self.path.parent, self.root.resolve())
         routes = timer_router(api.get_db, api.require_session).routes
+        self.history = next(r.endpoint for r in routes if r.path.endswith("/tasks/{tid}"))
         self.plan = next(r.endpoint for r in routes if r.path.endswith("/plan"))
         self.T = int(datetime.datetime(2030, 1, 2, 10).timestamp())
         enable(self.path)
@@ -256,6 +257,19 @@ class TimerSync(unittest.TestCase):
             self.assertEqual(self.tally(db)["day"],180)
             self.send(db,dict(run,id=guid()),0)
             self.assertEqual(self.tally(db)["day"],180)
+
+    def test_aggregate_total_in_task_history_preserves_local_only_editability(self):
+        with transaction(self.path) as db:
+            self.action(db,"start",0)
+            self.action(db,"stop",120)
+            native_rows.drain(self.root,db)
+            run=dict(id=guid(),kind="run",task=self.uid,intervals=[
+                dict(id=guid(),start=(self.T+210)*1000,end=(self.T+310)*1000,duration=100000,work=True)])
+            self.send(db,run,0)
+        history=self.history(self.tid)
+        self.assertEqual(history.get("total_seconds"),220)
+        self.assertEqual(len(history["runs"]),1)
+        self.assertEqual(history["runs"][0]["work"],120)
 
     def test_midnight_pause_and_local_handoff(self):
         anchor=int(datetime.datetime(2030,1,3).timestamp()*1000)

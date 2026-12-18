@@ -322,7 +322,13 @@ def timer_router(get_db,auth):
             runs=[describe(db,r,now) for r in db.execute('SELECT r.*,t.title FROM timer_run r JOIN note_tasks t ON t.id=r.task_id WHERE task_id=? ORDER BY start DESC,r.rowid DESC',(tid,))]
             plan=db.execute('SELECT start,end,remind FROM timer_task WHERE task_id=?',(tid,)).fetchone()
             events=[dict(r) for r in db.execute('SELECT run_id,kind,effective,written,detail FROM timer_event WHERE task_id=? ORDER BY id DESC',(tid,))]
-            return dict(completed_at=current_task['completed_at'],runs=runs,plan=dict(plan) if plan else None,events=events,now=now)
+            # Remote runs affect totals only. They are neither editable intervals
+            # nor active executions on this device.
+            total=sum(r["work"] for r in runs)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_native_ids'").fetchone():
+                total=sum(b-a for a,b,t in _work_spans(db,0,253402300800,now) if t["task_id"]==tid)//1000
+            return dict(completed_at=current_task['completed_at'],runs=runs,total_seconds=total,
+                        plan=dict(plan) if plan else None,events=events,now=now)
         return transact(read)
     @router.put('/tasks/{tid}/plan')
     def plan(tid:int,p:Plan):

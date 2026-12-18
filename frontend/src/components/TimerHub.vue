@@ -19,6 +19,12 @@ const display = computed(() => active.value ? timerDisplay(active.value, work.va
 const executionHistory = computed(() => runs.value.map(run => run.id === active.value?.id && display.value
   ? {...active.value, work:display.value.work, pause:active.value.pause + (active.value.state === 'paused' ? Math.max(0,serverTime.value-sampleEpoch) : 0)}
   : run))
+const savedTotal = ref<number|null>(null)
+const taskTotal = computed(() => {
+  if(savedTotal.value === null) return executionHistory.value.reduce((sum,r)=>sum+r.work,0)
+  const sample = runs.value.find(r=>r.id === active.value?.id)
+  return savedTotal.value + (sample && display.value ? Math.max(0,display.value.work-sample.work) : 0)
+})
 const seen = new Set<number>()
 let seeded = false, sound:AudioContext|undefined
 
@@ -66,17 +72,17 @@ async function refresh() {
 }
 async function details(loadPlan:boolean) {
   const id=selected.value, generation=++historyGeneration
-  const d=await timerRequest<{runs:Run[];events:Event[];completed_at:string|null;plan:{start:number|null;end:number|null;remind:number|null}|null}>(p.request,'/tasks/'+id)
+  const d=await timerRequest<{runs:Run[];total_seconds?:number;events:Event[];completed_at:string|null;plan:{start:number|null;end:number|null;remind:number|null}|null}>(p.request,'/tasks/'+id)
   if (disposed || generation!==historyGeneration || id!==selected.value) return
   historySample=performance.now()
-  runs.value=d.runs; history.value=d.events; completed.value=Boolean(d.completed_at); completedAt.value=d.completed_at
+  savedTotal.value=d.total_seconds ?? null; runs.value=d.runs; history.value=d.events; completed.value=Boolean(d.completed_at); completedAt.value=d.completed_at
   if (loadPlan) {
     start.value=localInput(d.plan?.start??null); end.value=localInput(d.plan?.end??null); remind.value=localInput(d.plan?.remind??null)
   }
 }
 async function open(id:number,name:string,isCompleted=false) {
   selected.value=id;title.value=name;completed.value=isCompleted;completedAt.value=null
-  error.value='';runs.value=[];history.value=[];edit.value=null
+  error.value='';savedTotal.value=null;runs.value=[];history.value=[];edit.value=null
   mode.value='up';mins.value=25;policy.value='stop';start.value=end.value=remind.value=''
   if(!dialog.value?.open) dialog.value?.showModal()
   try { await details(true) } catch(e) { error.value=String(e) }
@@ -140,12 +146,13 @@ defineExpose({active,display,action,open,busy,dialog,refresh})
 <FocusControls v-if="active && active.task_id===selected && display" variant="detail" :run="active" :display="display" :busy="busy" @action="activeAction" />
 <form v-else-if="!completed" @submit.prevent="action(selected,'start',true)"><label>计时方式<select v-model="mode"><option value="up">正向计时</option><option value="down">倒计时</option></select></label><template v-if="mode==='down'"><div class="timer-presets" aria-label="常用倒计时"><button v-for="v in [5,10,15,25,60]" :key="v" type="button" :aria-pressed="mins===v" @click="mins=v">{{v}} 分</button></div><label>自定义分钟<input v-model.number="mins" list="timer-presets" type="number" min="1" required><datalist id="timer-presets"><option v-for="v in [5,10,15,25,60]" :key="v" :value="v"/></datalist></label><label>到时行为<select v-model="policy"><option value="stop">提醒并结束计时</option><option value="complete">提醒并完成待办</option><option value="continue">提醒并继续计时</option></select></label></template><button class="primary" :disabled="busy">开始计时</button></form>
 <details><summary>计划与提醒</summary><form @submit.prevent="savePlan"><label>计划开始<input v-model="start" type="datetime-local" step="1"></label><label>计划结束<input v-model="end" type="datetime-local" step="1"></label><label>提醒时间<input v-model="remind" type="datetime-local" step="1"></label><small>到点提醒，实际开始时间由你点击开始时记录。</small><button :disabled="busy">保存计划</button></form></details>
-<p v-if="start && end && runs.length" class="plan-total">
-  计划 {{duration((new Date(end).getTime()-new Date(start).getTime())/1000)}} · 实际有效 {{duration(executionHistory.reduce((sum,r)=>sum+r.work,0))}}
+<p v-if="start && end && (runs.length || taskTotal)" class="plan-total">
+  计划 {{duration((new Date(end).getTime()-new Date(start).getTime())/1000)}} · 实际有效 {{duration(taskTotal)}}
 </p>
 <details open class="execution-history">
-  <summary>执行历史 · 累计 {{duration(executionHistory.reduce((sum,r)=>sum+r.work,0))}}</summary>
-  <p v-if="!runs.length">还没有执行记录。</p>
+  <summary>执行历史 · 累计 {{duration(taskTotal)}}</summary>
+  <p v-if="!runs.length && !taskTotal">还没有执行记录。</p>
+  <p v-else-if="taskTotal!==executionHistory.reduce((sum,r)=>sum+r.work,0)">累计已按同步结果去重。下方仅显示本机执行记录。</p>
   <details v-for="r in executionHistory" :key="r.id" class="history-entry">
     <summary>{{when(r.start)}} · {{duration(r.work)}} · {{finishedAt(r)?'已完成':r.end!==null?'已结束':r.state==='paused'?'已暂停':'进行中'}}</summary>
     <dl class="history-facts">
