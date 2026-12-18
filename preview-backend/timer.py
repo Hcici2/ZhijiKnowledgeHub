@@ -177,7 +177,12 @@ def apply(db,tid,cmd,now):
         if r: raise HTTPException(409,'当前计时任务：'+r['title'])
         if t['completed_at']: raise HTTPException(409,'任务已经完成')
         rid=str(uuid4())
-        db.execute("INSERT INTO timer_run(id,task_id,start,state,seconds,policy) VALUES(?,?,?,'running',?,?)",(rid,tid,now,cmd.seconds,cmd.policy))
+        try:
+            db.execute("INSERT INTO timer_run(id,task_id,start,state,seconds,policy) VALUES(?,?,?,'running',?,?)",(rid,tid,now,cmd.seconds,cmd.policy))
+        except sqlite3.IntegrityError as exc:
+            if str(exc) == '已有设备正在计时，请先完成交接':
+                raise HTTPException(409, str(exc)) from exc
+            raise
         db.execute("INSERT INTO timer_clock VALUES(?,?,?)",(rid,BOOT,now-elapsed()))
         db.execute("INSERT INTO timer_interval(run_id,kind,start) VALUES(?,'work',?)",(rid,now))
     else:

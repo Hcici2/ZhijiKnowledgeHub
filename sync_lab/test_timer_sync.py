@@ -151,3 +151,71 @@ class TimerSync(unittest.TestCase):
             self.send(db, dict(partial, plan=0, reminder=0), seq)
             self.assertEqual(tuple(db.execute(columns).fetchone()),(None,None,None,None))
             self.assertFalse(db.execute("SELECT 1 FROM sync_native_queue").fetchone())
+
+    def action(self, db, action, offset):
+        rid = None if action == "start" else active(db)["id"]
+        operate(db, self.tid, Action(action=action, op_id=guid(), run_id=rid), self.T+offset)
+
+    def test_start_after_stop_offline_and_reinstall(self):
+        from fastapi import HTTPException
+        with transaction(self.path) as db:
+            self.action(db, "start", 0)
+            native_rows.drain(self.root, db)
+            self.action(db, "pause", 20)
+            with self.assertRaises(HTTPException):
+                self.action(db, "start", 25)
+            self.action(db, "stop", 35)
+            self.assertIsNone(active(db))
+        with transaction(self.path) as db:
+            # Simulate a restart with an old trigger and no intervening LAN requests.
+            db.execute("DROP TRIGGER sync_single_executor")
+            db.execute("""CREATE TRIGGER sync_single_executor BEFORE INSERT ON timer_run
+                WHEN new.end IS NULL AND EXISTS(SELECT 1 FROM sync_obj WHERE kind='active')
+                BEGIN SELECT RAISE(ABORT,'已有设备正在计时，请先完成交接'); END""")
+            native_rows.install(db)
+            self.action(db, "start", 45)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO timer_run(id,task_id,start,state,policy) VALUES(?,?,?,'running','stop')",
+                           (guid(), self.tid, self.T+46))
+            native_rows.drain(self.root, db)
+            heads = [r[0] for r in db.execute("SELECT kind FROM sync_obj WHERE kind IN ('active','run') "
+                                              "AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid)")]
+            self.assertCountEqual(heads, ["run","active"])
+            self.assertFalse(db.execute("SELECT 1 FROM sync_obj_pending").fetchone())
+
+    def test_remote_executor_blocks_start_even_when_paused(self):
+        from fastapi import HTTPException
+        with transaction(self.path) as db:
+            remote = dict(kind="active", id=guid(), task=self.uid, intervals=[
+                dict(id=guid(), start=self.T*1000, work=False)])
+            receipt = self.send(db,remote,0)
+            with self.assertRaises(HTTPException) as e:
+                self.action(db,"start",20)
+            self.assertEqual(e.exception.status_code,409)
+            self.assertIsNone(active(db))
+            self.send(db,dict(remote,kind="run",intervals=[]),receipt["seq"])
+            self.action(db,"start",35)
+            self.assertIsNotNone(active(db))
+
+    def test_remote_completion_releases_native_executor_in_journal(self):
+        with transaction(self.path) as db:
+            self.action(db,"start",0)
+            native_rows.drain(self.root,db)
+            self.send(db,dict(self.task,completed=(self.T+60)*1000),self.seq)
+            self.assertIsNone(active(db))
+            native_rows.drain(self.root,db)
+            self.assertEqual(db.execute("SELECT kind FROM sync_obj WHERE kind IN ('active','run') "
+                                        "ORDER BY seq DESC LIMIT 1").fetchone()[0],"run")
+
+    def test_start_immediately_after_stop_without_restart(self):
+        with transaction(self.path) as db:
+            self.action(db, "start", 0)
+            first = active(db)["id"]
+            native_rows.drain(self.root, db)
+            self.action(db,"stop",120)
+            self.action(db,"start",140)
+            self.assertNotEqual(active(db)["id"], first)
+            self.action(db,"stop",150)
+            native_rows.drain(self.root,db)
+            self.assertEqual(db.execute("SELECT count(*) FROM sync_obj WHERE kind='run'").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM sync_obj_pending").fetchone()[0],0)

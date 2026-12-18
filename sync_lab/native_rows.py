@@ -41,6 +41,37 @@ def _install_plan_queue(db):
                 (task_id,str(task_id)))
 
 
+def _install_executor_guard(db):
+    # The partial unique index single_focus protects native executions. Only a
+    # conclusively ended, locally owned execution may be stale before queue drain.
+    trigger = """CREATE TRIGGER sync_single_executor BEFORE INSERT ON timer_run
+        WHEN new.end IS NULL AND EXISTS(
+            SELECT 1 FROM sync_obj h
+            WHERE h.kind='active' AND h.seq=(SELECT max(seq) FROM sync_obj WHERE uid=h.uid)
+            AND NOT EXISTS (
+                SELECT 1 FROM sync_native_ids m JOIN timer_run r ON m.local=r.id
+                WHERE h.owner='windows' AND m.kind='timer_run' AND m.uid=h.uid AND r.end IS NOT NULL
+            )
+        ) BEGIN SELECT RAISE(ABORT,'已有设备正在计时，请先完成交接'); END"""
+    old = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='sync_single_executor'").fetchone()
+    if not old or old[0] != trigger:
+        db.execute("DROP TRIGGER IF EXISTS sync_single_executor")
+        db.execute(trigger)
+        # An older peer edit could end a native execution under sync_guard.
+        db.execute("""INSERT INTO sync_native_queue(tab,local,removed,link)
+            SELECT 'timer_run',r.id,0,NULL FROM sync_native_ids m
+            JOIN timer_run r ON m.local=r.id JOIN sync_obj h ON h.uid=m.uid
+            WHERE m.kind='timer_run' AND r.end IS NOT NULL AND h.owner='windows'
+            AND h.kind='active' AND h.seq=(SELECT max(seq) FROM sync_obj WHERE uid=m.uid)""")
+    # A received task completion/deletion is not echoed. Its side effect on a
+    # Windows-owned timer, however, is a new local change and must get a receipt.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS native_projected_timer_stop
+        AFTER UPDATE OF end ON timer_run WHEN old.end IS NULL AND new.end IS NOT NULL
+        AND EXISTS(SELECT 1 FROM sync_guard) BEGIN
+            INSERT INTO sync_native_queue(tab,local,removed,link) VALUES('timer_run',new.id,0,NULL);
+        END""")
+
+
 def install(db):
     db.execute("CREATE TABLE IF NOT EXISTS sync_native_ids(kind TEXT,local TEXT,uid TEXT UNIQUE,PRIMARY KEY(kind,local))")
     db.execute("CREATE TABLE IF NOT EXISTS sync_native_queue(n INTEGER PRIMARY KEY,tab TEXT,local TEXT,removed INTEGER,link INTEGER)")
@@ -49,9 +80,7 @@ def install(db):
     if {"timer_task","note_tasks","sync_obj"} <= existing:
         _install_plan_queue(db)
     if "timer_run" in existing:
-        db.execute("""CREATE TRIGGER IF NOT EXISTS sync_single_executor BEFORE INSERT ON timer_run WHEN new.end IS NULL AND
-            EXISTS(SELECT 1 FROM sync_obj WHERE kind='active' AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid))
-            BEGIN SELECT RAISE(ABORT,'已有设备正在计时，请先完成交接'); END""")
+        _install_executor_guard(db)
     for t,k in TABLES.items():
         if t not in existing:continue
         if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",("native_"+t+"INSERT",)).fetchone():continue
