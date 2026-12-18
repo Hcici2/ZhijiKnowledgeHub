@@ -15,6 +15,37 @@ import static org.junit.Assert.*;
 @Config(sdk=28,manifest=Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.LEGACY)
 public class DeskTest {
+    @Test public void timerProjectionKeepsRejectedIntervalsButUsesOnlyAcceptedTime()throws Exception{
+        try(SQLiteDatabase db=VaultTest.library()){
+            LanSync.install(db);
+            LanObjects.install(db);
+            Desk.Clock clock=new Desk.Clock(30000,5000,1);
+            Desk.command(db,"task",new JSONObject().put("title","合成任务"),clock);
+            String task=Desk.all(db).getJSONObject(0).getString("id");
+            JSONObject args=new JSONObject().put("id",task);
+            Desk.command(db,"start",args,clock);
+            String id=Desk.active(db).getString("id");
+            args.put("run",id);
+            clock.wall+=4500;clock.elapsed+=4500;
+            Desk.command(db,"end",args,clock);
+            JSONObject original=Desk.find(db,id);
+            db.delete("obj_queue",null,null);
+            LanSync.set(db,"applying","1");
+            // A conflicting upload has already been acknowledged and dequeued.
+            LanObjects.acknowledge(db,new JSONObject().put("doc",original).put("op","a").put("base",0),
+                    new JSONObject().put("op","a").put("conflict",true).put("seq",0));
+            assertTrue(Desk.find(db,id).optBoolean("statisticsHeld"));
+            assertEquals(4500,Desk.find(db,id).getLong("worked"));
+            JSONObject accepted=new JSONObject(original.toString()).put("adjudicated","manual");
+            accepted.getJSONArray("intervals").getJSONObject(0).put("duration",1500).put("end",31500);
+            accepted.put("worked",1500).put("ended",31500);
+            LanObjects.applyTimer(db,accepted,"samePhone","samePhone");
+            assertFalse(Desk.find(db,id).optBoolean("statisticsHeld"));
+            assertEquals(1500,Desk.find(db,id).getLong("worked"));
+            assertNull(Desk.active(db));
+            assertFalse(LanObjects.prepare(db).has("push"));
+        }
+    }
     @Test public void reviewCompareAndSetRejectsStaleDraftAndAcceptsMatchingBody()throws Exception{
         try(SQLiteDatabase db=VaultTest.library()){
             Desk.Clock clock=new Desk.Clock(1000,500,1);

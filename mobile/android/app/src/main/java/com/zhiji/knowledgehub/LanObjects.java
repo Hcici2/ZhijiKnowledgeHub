@@ -32,7 +32,10 @@ final class LanObjects {
                 db.execSQL("UPDATE obj_queue SET base=? WHERE n=?",new Object[]{base,c.getLong(0)});
             }
             JSONObject d;
-            if(c.getString(4).equals("desk"))d=new JSONObject(c.getString(5));
+            if(c.getString(4).equals("desk")){
+                d=new JSONObject(c.getString(5));
+                d.remove("statisticsHeld"); // local projection status, never part of the wire object
+            }
             else try(Cursor h=db.rawQuery("SELECT note,at,document FROM history WHERE id=?",new String[]{uid})){
                 if(!h.moveToFirst())throw new IOException("历史版本不存在");
                 d=new JSONObject().put("kind","history").put("id",uid).put("note",h.getString(0)).put("at",h.getLong(1)).put("document",new JSONObject(h.getString(2)));
@@ -40,6 +43,37 @@ final class LanObjects {
             return req.put("push",new JSONObject().put("op",c.getString(1)).put("base",base).put("doc",d));
         }
     }
+    static void acknowledge(SQLiteDatabase db,JSONObject sent,JSONObject ack)throws Exception{
+        if(!sent.getString("op").equals(ack.getString("op")))throw new IOException("实体确认无效");
+        db.delete("obj_queue","op=?",new String[]{ack.getString("op")});
+        db.execSQL("UPDATE obj_queue SET base=? WHERE n=(SELECT min(n) FROM obj_queue WHERE uid=? AND base=-1)",
+                new Object[]{ack.getBoolean("conflict")?sent.getLong("base"):ack.getLong("seq"),sent.getJSONObject("doc").getString("id")});
+        JSONObject sentDoc=sent.getJSONObject("doc");
+        if("run".equals(sentDoc.optString("kind"))){
+            JSONObject local=Desk.find(db,sentDoc.getString("id"));
+            boolean held=ack.getBoolean("conflict");
+            if("run".equals(local.optString("kind")) && held!=local.optBoolean("statisticsHeld")){
+                if(held)local.put("statisticsHeld",true);
+                else local.remove("statisticsHeld");
+                // Called in the same guarded transaction as removal from obj_queue.
+                Desk.put(db,local);
+            }
+        }
+        if(ack.getBoolean("conflict"))LanSync.set(db,"notice","存在待处理的任务、回顾或计时冲突，两份修改均已保留。");
+    }
+
+    static void applyTimer(SQLiteDatabase db,JSONObject d,String owner,String device)throws Exception{
+        // Do not echo executor snapshots back onto their live monotonic clock.
+        // A reviewed decision is authoritative even when this phone submitted it.
+        if(owner.equals(device) && !d.has("adjudicated"))return;
+        try(Cursor c=db.rawQuery("SELECT 1 FROM desk WHERE id=? AND kind='active'",new String[]{d.getString("id")})){
+            if(c.moveToFirst())return;
+        }
+        d.remove("statisticsHeld");
+        if(d.getString("kind").equals("active"))d.put("kind","remote").put("owner",owner);
+        Desk.put(db,d);
+    }
+
     static void sync(Context ctx,SQLiteDatabase db,SharedPreferences pref)throws Exception{
         for(int page=0;page<200;page++){
             JSONObject req;db.beginTransaction();try{req=prepare(db);db.setTransactionSuccessful();}finally{db.endTransaction();}
@@ -51,12 +85,7 @@ final class LanObjects {
             }
             db.beginTransaction();try{
                 LanSync.set(db,"applying","1");
-                if(sent!=null){
-                    JSONObject ack=reply.getJSONObject("receipt");if(!sent.getString("op").equals(ack.getString("op")))throw new IOException("实体确认无效");
-                    db.delete("obj_queue","op=?",new String[]{ack.getString("op")});
-                    db.execSQL("UPDATE obj_queue SET base=? WHERE n=(SELECT min(n) FROM obj_queue WHERE uid=? AND base=-1)",new Object[]{ack.getBoolean("conflict")?sent.getLong("base"):ack.getLong("seq"),sent.getJSONObject("doc").getString("id")});
-                    if(ack.getBoolean("conflict"))LanSync.set(db,"notice","存在待处理的任务、回顾或计时冲突，两份修改均已保留。");
-                }
+                if(sent!=null)acknowledge(db,sent,reply.getJSONObject("receipt"));
                 long pos=req.getLong("checkpoint");
                 for(int j=0;j<changes.length();j++){
                     JSONObject row=changes.getJSONObject(j),d=row.getJSONObject("doc");String id=d.getString("id"),k=d.getString("kind");
@@ -67,10 +96,7 @@ final class LanObjects {
                         JSONObject n=d.getJSONObject("document");Vault.checkDocument(n);Vault.checkFiles(db,n);
                         db.execSQL("INSERT OR IGNORE INTO history VALUES(?,?,?,?)",new Object[]{id,d.getString("note"),d.getLong("at"),n.toString()});
                     }else if(k.equals("active")||k.equals("run")){
-                        // Only the executor writes its own live run; never replay an older snapshot over its clock.
-                        if(row.getString("owner").equals(pref.getString("device","")))continue;
-                        if(k.equals("active"))d.put("kind","remote").put("owner",row.getString("owner"));
-                        Desk.put(db,d);
+                        applyTimer(db,d,row.getString("owner"),pref.getString("device",""));
                     }else if(k.equals("task")||k.equals("review")||k.equals("handoff"))Desk.put(db,d);
                     else db.execSQL("INSERT OR REPLACE INTO lan_meta VALUES(?,?)",new Object[]{"shared/"+id,d.toString()});
                 }

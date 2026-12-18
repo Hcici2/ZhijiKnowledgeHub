@@ -16,6 +16,40 @@ export function duration(run,clock,day) {
     return sum+(day?Math.max(0,Math.min(+end,s.start+length)-Math.max(+start,s.start)):length)
   },0)
 }
+// Match the desktop projection: only the current revision of each run,
+// each interval ID once, no paused time, and no overlapping work counted twice.
+export function summarizeRuns(runs,clock,day) {
+  const start=new Date(day+'T00:00:00')
+  const end=new Date(start)
+  end.setDate(end.getDate()+1)
+  const spans=[]
+  for(const r of new Map(runs.map(r=>[r.id,r])).values()) {
+    if(r.deleted || r.statisticsHeld || !['run','active'].includes(r.kind))continue
+    for(const s of r.intervals) {
+      if(s.work!==true)continue
+      const stop=s.end ?? (r.kind==='active' ? s.start+intervalLength(s,clock) : null)
+      if(Number.isSafeInteger(s.start) && s.start>=0 && Number.isSafeInteger(stop) && stop>s.start)
+        spans.push({start:s.start,stop,task:r.task,run:r.id,id:s.id||''})
+    }
+  }
+  const compare=(a,b)=>a===b?0:a<b?-1:1
+  spans.sort((a,b)=>a.start-b.start || a.stop-b.stop || compare(a.run,b.run) || compare(a.id,b.id))
+  const seen=new Set(),byTask=new Map(),dayByTask=new Map()
+  let cursor=0,today=0
+  for(const s of spans) {
+    if(s.id && seen.has(s.id))continue
+    seen.add(s.id)
+    if(s.stop<=cursor)continue
+    const from=Math.max(cursor,s.start)
+    byTask.set(s.task,(byTask.get(s.task)||0)+s.stop-from)
+    const part=Math.max(0,Math.min(+end,s.stop)-Math.max(+start,from))
+    if(part)dayByTask.set(s.task,(dayByTask.get(s.task)||0)+part)
+    today+=part
+    cursor=s.stop
+  }
+  return {today,byTask,dayByTask}
+}
+
 export function clockText(ms) {
   const sec=Math.floor(Math.max(0,ms)/1000)
   return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(v=>String(v).padStart(2,'0')).join(':')

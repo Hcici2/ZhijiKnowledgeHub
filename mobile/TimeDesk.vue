@@ -1,13 +1,22 @@
 <script setup>
 import {computed,ref,onMounted,onUnmounted,watch} from 'vue'
 import {native,vault} from './store.js'
-import {localDay,duration,clockText} from './deskTime.js'
+import {localDay,duration,clockText,summarizeRuns} from './deskTime.js'
 const props=defineProps(['mode','notes','noteFilter']),emit=defineEmits(['read','clear-filter','changed'])
 const rows=ref([]),clock=ref({wall:Date.now(),elapsed:0,boot:-1}),busy=ref(false),error=ref(''),allowed=ref(false)
 const filter=ref(props.noteFilter?'关联任务':'未完成'),form=ref(null),details=ref(''),minutes=ref(25),timerMode=ref('正计时'),policy=ref('stop')
 const day=ref(localDay(Date.now())),body=ref(''),loaded=ref(false),dirty=ref(false)
 const tasks=computed(()=>rows.value.filter(d=>d.kind==='task')),runs=computed(()=>rows.value.filter(d=>['run','active'].includes(d.kind)))
 const live=computed(()=>runs.value.find(d=>d.kind==='active')),reviews=computed(()=>rows.value.filter(d=>d.kind==='review').sort((a,b)=>b.day.localeCompare(a.day)))
+const historyByTask=computed(()=>{
+ const history=new Map()
+ for(const r of [...runs.value].reverse()){
+  if(!history.has(r.task))history.set(r.task,[])
+  history.get(r.task).push(r)
+ }
+ return history
+})
+const totals=computed(()=>summarizeRuns(runs.value,live.value ? clock.value : null,day.value))
 const today=computed(()=>localDay(clock.value.wall))
 const visible=computed(()=>tasks.value.filter(d=>{
  if(props.noteFilter&&d.note!==props.noteFilter)return false
@@ -15,11 +24,10 @@ const visible=computed(()=>tasks.value.filter(d=>{
  if(filter.value==='回收站')return d.deleted
  if(d.deleted)return false
  if(filter.value==='今日')return [d.plan,d.due,d.completed].some(x=>x&&localDay(x)===today.value)
- if(filter.value==='执行历史')return runs.value.some(r=>r.task===d.id)
+ if(filter.value==='执行历史')return historyByTask.value.has(d.id)
  return filter.value==='已完成'?d.completed:!d.completed
 }).reverse())
-const totalDay=computed(()=>runs.value.reduce((n,r)=>n+duration(r,clock.value,day.value),0))
-const dailyTasks=computed(()=>tasks.value.filter(t=>(t.completed&&localDay(t.completed)===day.value)||runs.value.some(r=>r.task===t.id&&duration(r,clock.value,day.value)>0)))
+const dailyTasks=computed(()=>tasks.value.filter(t=>(t.completed&&localDay(t.completed)===day.value)||totals.value.dayByTask.has(t.id)))
 const linked=computed(()=>props.notes.filter(n=>dailyTasks.value.some(t=>t.note===n.id)||localDay(n.created)===day.value))
 let anchor,at,interval,reading=false,sequence=0
 const reviewBase=ref('')
@@ -113,16 +121,16 @@ defineExpose({leave,refresh,isEditing})
 <template v-if="live.target"><progress :value="Math.min(duration(live,clock),live.target)" :max="live.target"/><small>{{duration(live,clock)>live.target?'超出':'剩余'}} {{clockText(Math.abs(live.target-duration(live,clock)))}} · 计划 {{live.target/60000}} 分钟</small></template>
 <div class="desk-tools"><button :disabled="busy" @click="act(live.intervals.at(-1).work?'pause':'resume',{id:live.task,run:live.id})">{{live.intervals.at(-1).work?'暂停':'继续'}}</button><button :disabled="busy" @click="act('end',{id:live.task,run:live.id})">结束计时</button><button :disabled="busy" @click="act('complete',{id:live.task})">完成任务</button><button :disabled="busy" @click="offer">交给电脑</button></div></section>
 <p v-if="loaded&&!visible.length">此视图暂无任务。</p>
-<section v-for="t in visible" :key="t.id" class="task-row"><button class="task-title" @click="toggle(t)">{{t.title}}</button><small>{{t.completed?'已完成':t.due?'截止 '+stamp(t.due):'未设截止'}} · 累计 {{clockText(runs.filter(r=>r.task===t.id).reduce((sum,r)=>sum+duration(r,clock),0))}}</small>
+<section v-for="t in visible" :key="t.id" class="task-row"><button class="task-title" @click="toggle(t)">{{t.title}}</button><small>{{t.completed?'已完成':t.due?'截止 '+stamp(t.due):'未设截止'}} · 累计 {{clockText(totals.byTask.get(t.id)||0)}}</small>
 <button v-if="t.deleted" @click="act('restore',{id:t.id})">恢复任务</button>
 <template v-else><button v-if="!live&&!t.completed&&details!==t.id" :disabled="busy" @click="act('start',{id:t.id})">开始计时</button>
 <div v-if="details===t.id" class="task-detail"><button v-if="noteFor(t)" @click="goNote(t)">关联笔记 · {{noteFor(t).title||'查看'}}</button>
 <small v-if="t.plan">计划开始 {{stamp(t.plan)}}</small><small v-if="t.completed">完成于 {{stamp(t.completed)}}</small>
 <template v-if="!live&&!t.completed"><select v-model="timerMode"><option>正计时</option><option>倒计时</option></select><template v-if="timerMode==='倒计时'"><label>时长（分钟）<input type="number" min="1" v-model.number="minutes"></label><select v-model="policy"><option value="stop">到时结束计时</option><option value="complete">到时完成任务</option><option value="continue">到时继续计时</option></select></template><button :disabled="busy||(timerMode==='倒计时'&&!(minutes>0))" @click="start(t)">开始计时</button></template>
 <div><button :disabled="busy" @click="edit(t)">编辑</button> <button @click="act(t.completed?'undo':'complete',{id:t.id})">{{t.completed?'取消完成':'完成'}}</button> <button @click="removeTask(t)">移入回收站</button></div>
-<small v-for="r in runs.filter(r=>r.task===t.id).reverse()" :key="r.id">{{stamp(r.created)}} — {{r.ended?stamp(r.ended):'执行中'}} · {{clockText(duration(r,clock))}}</small></div></template></section></template>
+<small v-for="r in historyByTask.get(t.id)" :key="r.id">{{stamp(r.created)}} — {{r.ended?stamp(r.ended):'执行中'}} · {{clockText(duration(r,clock))}}{{r.statisticsHeld?" · 冲突记录，未计入累计":""}}</small></div></template></section></template>
 <template v-else><label>回顾日期<input type="date" :disabled="busy" :value="day" @change="changeDay($event.target.value);$event.target.value=day"></label>
-<div class="review-summary"><strong>{{clockText(totalDay)}}</strong><small>当天有效用时 · 完成 {{tasks.filter(t=>t.completed&&localDay(t.completed)===day).length}} 项</small></div>
+<div class="review-summary"><strong>{{clockText(totals.today)}}</strong><small>当天有效用时 · 完成 {{tasks.filter(t=>t.completed&&localDay(t.completed)===day).length}} 项</small></div>
 <section v-if="conflict" class="review-change">
   <strong role="status">当天回顾已在其他设备更新</strong>
   <p>{{ latestReview || '同步后的正文为空' }}</p>
