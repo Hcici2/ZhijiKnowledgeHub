@@ -85,6 +85,32 @@ class NetworkHandoverTest(unittest.TestCase):
         self.assertEqual(1, self.listen.call_count)
         self.assertEqual("192.168.10.22", self.rt.trigger_check()["active_address"])
 
+    def test_external_originals_block_enable_pair_activation_and_boot_before_any_write(self):
+        import sqlite3
+        from contextlib import closing
+        from fastapi import HTTPException
+
+        runtime = self.rt
+        self.addresses[:] = ["127.0.0.1"]
+        with closing(sqlite3.connect(runtime.db_path)) as db:
+            db.execute("CREATE TABLE attachment_storage(id INTEGER PRIMARY KEY, path TEXT)")
+            db.execute("INSERT INTO attachment_storage VALUES(1, ?)", (str(runtime.data_dir.parent / "outside"),))
+            db.commit()
+        before = runtime.db_path.read_bytes()
+        for call in (lambda: runtime.update_settings(SyncSettingsPatch(enabled=True)),
+                     runtime.start_pairing, runtime.ensure_schema):
+            with self.assertRaises(HTTPException) as refusal:
+                call()
+            self.assertEqual(refusal.exception.status_code, 409)
+            self.assertFalse(runtime.load_config()["enabled"])
+        runtime.save_config({**runtime.load_config(), "enabled": True})
+        runtime.start_if_enabled()
+        self.assertEqual("error", runtime.status()["state"])
+        self.listen.assert_not_called()
+        self.assertEqual(before, runtime.db_path.read_bytes())
+        self.assertFalse(list(runtime.data_dir.glob("*.before-sync-*")))
+        runtime.update_settings(SyncSettingsPatch(enabled=False))
+
     def test_bind_failure_backs_off_and_recovers(self):
         good = self.listen.side_effect
         self.listen.side_effect = OSError("synthetic failure")

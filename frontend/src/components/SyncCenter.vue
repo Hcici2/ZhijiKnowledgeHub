@@ -126,7 +126,7 @@ async function triggerSyncNow() {
       ? `已完成同步检查，发现 ${next.conflict_count} 条待处理冲突。`
       : next.running
         ? '已完成本机变更检查，同步服务状态已刷新。'
-        : '已完成本机变更检查；开启局域网同步后可与手机实时同步。'
+        : '局域网同步未开启。开启后可检查本机变更并与手机同步。'
   } catch (err) {
     error.value = err instanceof Error ? err.message : '立即同步检查失败，请稍后重试。'
   } finally {

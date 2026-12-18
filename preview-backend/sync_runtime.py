@@ -3,6 +3,8 @@ import difflib
 import json
 import os
 import socket
+import sqlite3
+from contextlib import closing
 import sys
 import threading
 import time
@@ -166,6 +168,7 @@ class SyncRuntime:
             if time.monotonic() < self._retry_at:
                 return
         try:
+            self._validate_storage()
             port = int(cfg["port"])
             try:
                 self._service = Service(self.data_dir, address, port, self.db_path, on_activity=self._on_activity)
@@ -193,9 +196,22 @@ class SyncRuntime:
             if event_name == "data_changed":
                 self._data_version += 1
 
+    def _validate_storage(self):
+        # Validate before writing configuration, enabling the journal or binding TLS.
+        if not self.db_path.exists():
+            return
+        try:
+            with closing(sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                native_rows.validate_storage(self.data_dir, db)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            raise HTTPException(503, "无法核对附件存储位置，已暂停同步。") from exc
+
     def ensure_schema(self):
         if not self.db_path.exists():
             return
+        self._validate_storage()
         sync_enable(self.db_path)
         with sync_transaction(self.db_path) as db:
             sync_objects.install(db)
@@ -210,6 +226,7 @@ class SyncRuntime:
         with self._lock:
             cfg = self.load_config()
             if force_enable and not cfg["enabled"]:
+                self._validate_storage()
                 cfg["enabled"] = True
                 self.save_config(cfg)
             if not cfg["enabled"]:
@@ -274,6 +291,8 @@ class SyncRuntime:
             if patch.wifi_only_attachments is not None:
                 cfg["wifi_only_attachments"] = patch.wifi_only_attachments
             if patch.enabled is not None:
+                if patch.enabled:
+                    self._validate_storage()
                 cfg["enabled"] = patch.enabled
             self.save_config(cfg)
             if not cfg["enabled"]:
@@ -286,7 +305,7 @@ class SyncRuntime:
 
     def trigger_check(self) -> dict[str, Any]:
         with self._lock:
-            if self.db_path.exists():
+            if self._started and self.db_path.exists():
                 self.ensure_schema()
                 with sync_transaction(self.db_path) as db:
                     native_rows.drain(self.data_dir, db)
