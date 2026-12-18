@@ -46,6 +46,21 @@ class Schema(unittest.TestCase):
             self.assertEqual(db.execute("SELECT content,length(revision) FROM records").fetchone(),("legacy",32))
             self.assertEqual(db.execute("SELECT id,record_id,title FROM note_tasks").fetchone(),(2,1,"original"))
             self.assertIsNone(db.execute("PRAGMA foreign_key_check").fetchone())
+            definition=db.execute("SELECT sql FROM sqlite_master WHERE name='records_visible_order'").fetchone()
+            self.assertIsNotNone(definition)
+            self.assertIn("WHERE deleted_at IS NULL",definition[0])
+            db.execute("SAVEPOINT compare_index")
+            db.executemany("INSERT INTO records(content,category,created_at,pinned,deleted_at) VALUES(?,?,?,?,?)",
+                           [(f"entry{i}","C" if i%2 else "D","2026-01-01",int(i%4==0),"2026-02-01" if i%13==0 else None) for i in range(124)])
+            def pages():
+                return [db.execute(f"SELECT * FROM records WHERE deleted_at IS NULL {condition} ORDER BY pinned DESC,id {order} LIMIT 40 OFFSET ?",(offset,)).fetchall()
+                        for condition in ("","AND category='D'","AND pinned=1","AND content LIKE '%entry1%'")
+                        for order in ("ASC","DESC") for offset in (0,40,80)]
+            indexed=pages()
+            db.execute("DROP INDEX records_visible_order")
+            self.assertEqual(indexed,pages())
+            db.execute("ROLLBACK TO compare_index")
+            db.execute("RELEASE compare_index")
             db.execute('PRAGMA user_version=4')
         before=self.path.read_bytes()
         self.launch(False)

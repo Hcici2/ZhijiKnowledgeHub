@@ -377,6 +377,8 @@ def init_db():
                 conn.execute(f"""CREATE TRIGGER IF NOT EXISTS preserve_reviews_{event} BEFORE {event} ON daily_reviews
                     BEGIN INSERT OR IGNORE INTO review_history SELECT old.day,old.content,revision FROM review_revisions WHERE day=old.day;
                     {"DELETE FROM review_revisions WHERE day=old.day;" if event=="DELETE" else ""} END""")
+            conn.execute("""CREATE INDEX IF NOT EXISTS records_visible_order
+                            ON records(pinned DESC,id DESC) WHERE deleted_at IS NULL""")
             record_schema_migration(conn)
 
         if added_columns:
