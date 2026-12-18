@@ -216,6 +216,58 @@ def correct(db,rid,c,now):
     event(db,str(c.op_id),rid,i['task_id'],'correct',now,now,{'before':dict(i),'after':c.model_dump(mode='json')})
 
 
+def _work_spans(db,low,high,now):
+    """Read-only union. Never project an imported execution into the native timer."""
+    rows=db.execute("""SELECT i.start,coalesce(i.end,?) stop,i.run_id,i.id interval_id,
+        t.id task_id,t.title,t.record_id FROM timer_interval i
+        JOIN timer_run r ON r.id=i.run_id JOIN note_tasks t ON t.id=r.task_id
+        WHERE i.kind='work' AND i.start<? AND coalesce(i.end,?)>?""",(now,high,now,low))
+    excluded=set()
+    spans=[]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_native_ids'").fetchone():
+        tasks={r['uid']:r for r in db.execute("""SELECT m.uid,t.id task_id,t.title,t.record_id
+            FROM sync_native_ids m JOIN note_tasks t ON t.id=m.local WHERE m.kind='note_tasks'""")}
+        # Even a closed rejection has a preserved local history. It may count
+        # only via an accepted journal revision (including a manual ruling).
+        excluded={r[0] for r in db.execute("""SELECT m.local FROM sync_obj_pending p
+            JOIN sync_obj_receipts r ON r.op=p.op JOIN sync_native_ids m ON m.uid=p.uid
+            WHERE m.kind='timer_run' AND r.device='windows'""")}
+        fresh={r[0] for r in db.execute("""SELECT local FROM sync_native_queue
+            WHERE tab IN ('timer_run','timer_interval')""")}
+        for uid,local,raw in db.execute("""SELECT h.uid,m.local,h.doc FROM sync_obj h
+                LEFT JOIN sync_native_ids m ON m.kind='timer_run' AND m.uid=h.uid
+                WHERE h.kind='run' AND h.seq=(SELECT max(seq) FROM sync_obj WHERE uid=h.uid)"""):
+            if local in fresh and local not in excluded:
+                continue  # locally corrected, still awaiting journal capture
+            if local is not None:
+                excluded.add(local)
+            run=json.loads(raw)
+            task=tasks.get(run.get("task"))
+            if task is None or run.get("deleted"):
+                continue
+            for s in run.get("intervals",[]):
+                a,b=s.get("start"),s.get("end")
+                if s.get("work") is not True or type(a) is not int or type(b) is not int or not 0<=a<b:
+                    continue
+                if a<high*1000 and b>low*1000:
+                    spans.append((a,b,uid,str(s.get("id") or ""),task))
+    for row in rows:
+        if row["run_id"] not in excluded:
+            spans.append((row["start"]*1000,row["stop"]*1000,row["run_id"],"local:"+str(row["interval_id"]),row))
+
+    # Both clients use the same deterministic ordering and half-open union.
+    # Keeping two overlapping histories must not double-count working time.
+    seen=set()
+    cursor=low*1000
+    for a,b,run,interval,task in sorted(spans,key=lambda s:s[:4]):
+        if interval and interval in seen:
+            continue
+        seen.add(interval)
+        if b>cursor and a<b:
+            yield max(a,cursor),b,task
+            cursor=b
+
+
 def stats(db,day,now):
     monday=day-timedelta(days=day.weekday())
     month=day.replace(day=1)
@@ -223,23 +275,23 @@ def stats(db,day,now):
     low=min(monday,month)
     high=max(last,monday+timedelta(days=6))
     def midnight(d): return int(datetime.combine(d,datetime.min.time()).timestamp())
-    rows=db.execute("""SELECT i.start,coalesce(i.end,?) stop,t.id task_id,t.title,t.record_id FROM timer_interval i
-        JOIN timer_run r ON r.id=i.run_id JOIN note_tasks t ON t.id=r.task_id WHERE i.kind='work' AND i.start<? AND coalesce(i.end,?)>?""",
-        (now,midnight(high+timedelta(days=1)),now,midnight(low))).fetchall()
+    spans=list(_work_spans(db,midnight(low),midnight(high+timedelta(days=1)),now))
     days={}
     items={}
     cursor=low
     while cursor<=high:
-        a,b=midnight(cursor),midnight(cursor+timedelta(days=1))
-        seconds=0
-        for row in rows:
-            elapsed=max(0,min(row['stop'],b)-max(row['start'],a))
-            seconds+=elapsed
+        a,b=midnight(cursor)*1000,midnight(cursor+timedelta(days=1))*1000
+        total=0
+        for start,stop,row in spans:
+            elapsed=max(0,min(stop,b)-max(start,a))
+            total+=elapsed
             if cursor==day and elapsed:
                 item=items.setdefault(row['task_id'],{k:row[k] for k in ('task_id','title','record_id')})
                 item['seconds']=item.get('seconds',0)+elapsed
-        days[cursor.isoformat()]=seconds
+        days[cursor.isoformat()]=total//1000
         cursor+=timedelta(days=1)
+    for item in items.values():
+        item['seconds']//=1000
     return dict(days=days,items=list(items.values()),day=days[day.isoformat()],
         week=sum(days[(monday+timedelta(days=i)).isoformat()] for i in range(7)),
         month=sum(v for k,v in days.items() if month.isoformat()<=k<=last.isoformat()))
