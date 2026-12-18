@@ -119,6 +119,43 @@ public class KnowledgeStore extends Plugin {
         }
         if(!Arrays.equals(file.readFully(),data)) throw new IOException("迁移来源与已有备份不同，已停止");
     }
+    // JSON object order can change across the WebView bridge. Compare the entire
+    // accepted document, including file order and same-millisecond edits.
+    private static boolean sameDocument(Object a,Object b) throws JSONException {
+        if(a instanceof JSONObject && b instanceof JSONObject){
+            JSONObject x=(JSONObject)a,y=(JSONObject)b;
+            if(x.length()!=y.length())return false;
+            for(Iterator<String> it=x.keys(); it.hasNext();){
+                String key=it.next();
+                if(!y.has(key)||!sameDocument(x.get(key),y.get(key)))return false;
+            }
+            return true;
+        }
+        if(a instanceof JSONArray && b instanceof JSONArray){
+            JSONArray x=(JSONArray)a,y=(JSONArray)b;
+            if(x.length()!=y.length())return false;
+            for(int i=0;i<x.length();i++)if(!sameDocument(x.get(i),y.get(i)))return false;
+            return true;
+        }
+        if(a instanceof Number && b instanceof Number)
+            return new java.math.BigDecimal(a.toString()).compareTo(new java.math.BigDecimal(b.toString()))==0;
+        return Objects.equals(a,b);
+    }
+
+    private static void checkExpected(JSONObject args,int index,int count,String old) throws Exception {
+        if(!args.has("expectedNote")&&!args.has("expectedNotes"))return;
+        Object expected;
+        if(args.has("expectedNotes")){
+            JSONArray list=args.getJSONArray("expectedNotes");
+            if(list.length()!=count||args.has("expectedNote"))throw new IOException("笔记基线数量不符");
+            expected=list.get(index);
+        }else{
+            if(count!=1)throw new IOException("批量保存缺少基线");
+            expected=args.get("expectedNote");
+        }
+        if(!sameDocument(expected,old==null?JSONObject.NULL:new JSONObject(old)))
+            throw new IOException("笔记已更新，请保留草稿并比较最新内容");
+    }
     @PluginMethod public void write(PluginCall call) {
         try {
             SQLiteDatabase db=helper.getWritableDatabase();
@@ -142,6 +179,7 @@ public class KnowledgeStore extends Plugin {
                         Vault.checkDocument(n);
                         Vault.checkFiles(db,n);
                         String doc=n.toString(), old=Vault.previous(db,id);
+                        if(!migrate)checkExpected(call.getData(),i,rows.length(),old);
                         if(!migrate && old!=null && !old.equals(doc))Vault.remember(db,id,old);
                         db.execSQL(migrate?"INSERT INTO notes VALUES(?,?)":"INSERT OR REPLACE INTO notes VALUES(?,?)",new Object[]{id,doc});
                         if(migrate) try(Cursor c=db.rawQuery("SELECT document FROM notes WHERE id=?",new String[]{id})){
