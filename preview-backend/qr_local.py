@@ -1,7 +1,7 @@
 """Pure-Python local ISO/IEC 18004 QR Code encoder (Byte mode, EC Level M, Versions 1-10).
 Generates QR SVG strictly offline with zero third-party network calls.
 """
-from xml.sax.saxutils import escape
+import re
 
 # (version, size, ec_per_block, groups: list of (num_blocks, data_codewords_per_block), align_coords)
 _VERSIONS = [
@@ -239,6 +239,8 @@ def _penalty(grid: list[list[bool]]) -> int:
 
 
 def encode_matrix(text: str) -> list[list[bool]]:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("配对数据不能为空")
     payload = text.encode("utf-8")
     (ver, size, ec_len, groups, align), total_data = _pick_version(payload)
     codewords = _build_codewords(payload, ver, ec_len, groups, total_data)
@@ -280,6 +282,10 @@ def encode_matrix(text: str) -> list[list[bool]]:
 
 
 def render_svg(text: str, module_size: int = 5, border: int = 4, dark: str = "#252a28", light: str = "#ffffff") -> str:
+    if type(module_size) is not int or module_size < 1 or type(border) is not int or border < 0:
+        raise ValueError("二维码尺寸或留白无效")
+    if not all(isinstance(c, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", c) for c in (dark, light)):
+        raise ValueError("二维码颜色必须为六位十六进制色值")
     matrix = encode_matrix(text)
     n = len(matrix)
     dim = (n + border * 2) * module_size
@@ -299,6 +305,6 @@ def render_svg(text: str, module_size: int = 5, border: int = 4, dark: str = "#2
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {dim} {dim}" width="{dim}" height="{dim}" '
         f'role="img" aria-label="局域网配对二维码" shape-rendering="crispEdges">'
-        f'<rect width="100%" height="100%" fill="{escape(light)}"/>'
-        f'<g fill="{escape(dark)}">{body}</g></svg>'
+        f'<rect width="100%" height="100%" fill="{light}"/>'
+        f'<g fill="{dark}">{body}</g></svg>'
     )
