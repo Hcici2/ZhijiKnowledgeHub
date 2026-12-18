@@ -1,5 +1,7 @@
 # 局域网同步候选版
 
+> 历史开发记录。当前入口见[交接](../docs/HANDOFF.md)与[集成候选说明](../docs/ZH-SYNC-003.md)。下文旧版本、待开发清单和独立工具不作为当前操作指南。
+
 ## 使用
 
 Windows 端运行 ZhijiSyncLab.exe，或使用独立候选安装器。安装器只写入当前用户的 Programs/ZhijiSyncLab001 文件夹，已有同名不同内容文件会阻止安装。候选程序使用 LOCALAPPDATA 下独立的 ZhijiSyncLab001 测试资料夹。选择手机 Wi-Fi 所在网段的电脑地址，再点「允许一台手机配对」。Windows 业务工作台可从「打开测试知识库」进入，在本机回环地址运行。
