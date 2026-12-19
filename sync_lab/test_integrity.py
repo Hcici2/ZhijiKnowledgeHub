@@ -206,7 +206,10 @@ with sqlite3.connect(':memory:') as restored:
         config=self.root.parent/"config"
         config.mkdir()
         (config/"attachment-hashes.json").write_text(json.dumps({"legacy":hashlib.sha256(b"abc").hexdigest()}))
-        with patch.dict(os.environ,ZHIJI_BACKUP_DIR=str(self.root.parent/'backups')):
+        # Never clear the real process environment when undoing a test fixture.
+        # Windows can drop unrelated empty variables needed by later Git children.
+        with patch.object(attachments, "os", wraps=os) as local_os:
+            local_os.environ = dict(os.environ, ZHIJI_BACKUP_DIR=str(self.root.parent/'backups'))
             with self.assertRaises(HTTPException):
                 with self.archive(): pass
             path.write_bytes(b"abc")
