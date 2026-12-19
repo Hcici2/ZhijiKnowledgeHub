@@ -313,3 +313,65 @@ class TimerSync(unittest.TestCase):
             self.assertEqual(self.tally(db)["day"],30)
             conflicts.handle(db,"windows",dict(id=key,choice="keep_current",version=0),admin=True)
             self.assertEqual(self.tally(db)["day"],30)
+
+    def test_overlap_after_active_head_releases_only_the_finished_executor(self):
+        with transaction(self.path) as db:
+            peer=dict(id=guid(),kind="run",task=self.uid,intervals=[
+                dict(id=guid(),start=self.T*1000,end=(self.T+30)*1000,duration=30000,work=True)])
+            self.send(db,peer,0)
+            self.action(db,"start",20)
+            native_rows.drain(self.root,db)
+            self.action(db,"stop",60)
+            native_rows.drain(self.root,db)
+            pending=list(db.execute("SELECT op FROM sync_obj_pending WHERE closed=0"))
+            self.assertEqual(len(pending),1)
+            op=pending[0][0]
+            detail=conflicts.lookup(db,"windows",op,admin=True)
+            self.assertEqual(detail["current"]["kind"],"run")
+            self.assertEqual(detail["incoming"]["intervals"][0]["duration"],40000)
+            self.assertEqual(self.tally(db)["day"],30)
+            conflicts.handle(db,"windows",dict(id=op,version=detail["version"],choice="keep_current"),admin=True)
+            self.action(db,"start",70)
+            new_id=active(db)["id"]
+            native_rows.drain(self.root,db)
+            heads=list(db.execute("SELECT uid,owner FROM sync_obj WHERE kind='active' AND seq IN "
+                                  "(SELECT max(seq) FROM sync_obj GROUP BY uid)"))
+            self.assertEqual([tuple(h) for h in heads],[(new_id,"windows")])
+            self.assertFalse(db.execute("SELECT 1 FROM sync_obj_pending WHERE closed=0").fetchone())
+            self.action(db,"stop",80)
+            native_rows.drain(self.root,db)
+            self.assertEqual(self.tally(db)["day"],40)
+            self.assertEqual(db.execute("SELECT count(*) FROM timer_run").fetchone()[0],2)
+
+    def test_mobile_overlap_replay_and_owner_checks(self):
+        from fastapi import HTTPException
+        with transaction(self.path) as db:
+            self.action(db,"start",0)
+            self.action(db,"stop",30)
+            native_rows.drain(self.root,db)
+            run=dict(id=guid(),kind="active",task=self.uid,intervals=[dict(id=guid(),start=(self.T+20)*1000,work=True)])
+            base=self.send(db,run,0)["seq"]
+            closed=dict(run,kind="run",ended=(self.T+60)*1000,intervals=[
+                dict(run["intervals"][0],end=(self.T+60)*1000,duration=40000)])
+            # Another device cannot finish this clock even via manual approval.
+            bad=objects.commit(db,"other",dict(doc=closed,base=base,op=guid()))
+            self.assertTrue(bad["conflict"])
+            with self.assertRaises(ValueError):
+                conflicts.handle(db,"other",dict(id=bad["op"],version=base,choice="accept_incoming"))
+            with self.assertRaises(HTTPException):
+                self.action(db,"start",70)
+            op=guid()
+            ack=self.send(db,closed,base,op)
+            self.assertTrue(ack["conflict"])
+            self.assertEqual(self.send(db,closed,base,op),ack)
+            self.assertEqual(self.tally(db)["day"],30)
+            self.action(db,"start",70)
+            self.action(db,"stop",80)
+            native_rows.drain(self.root,db)
+            self.assertEqual(self.tally(db)["day"],40)
+            detail=conflicts.lookup(db,"phone",op)
+            self.assertEqual(detail["incoming"],closed)
+            conflicts.handle(db,"phone",dict(id=op,version=detail["version"],choice="accept_incoming"))
+            self.assertEqual(self.tally(db)["day"],70)
+            self.assertEqual(self.send(db,closed,base,op),ack)
+            self.assertEqual(self.tally(db)["day"],70)

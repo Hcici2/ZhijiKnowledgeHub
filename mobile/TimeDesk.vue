@@ -128,7 +128,7 @@ defineExpose({leave,refresh,isEditing})
 <small v-if="t.plan">计划开始 {{stamp(t.plan)}}</small><small v-if="t.completed">完成于 {{stamp(t.completed)}}</small>
 <template v-if="!live&&!t.completed"><select v-model="timerMode"><option>正计时</option><option>倒计时</option></select><template v-if="timerMode==='倒计时'"><label>时长（分钟）<input type="number" min="1" v-model.number="minutes"></label><select v-model="policy"><option value="stop">到时结束计时</option><option value="complete">到时完成任务</option><option value="continue">到时继续计时</option></select></template><button :disabled="busy||(timerMode==='倒计时'&&!(minutes>0))" @click="start(t)">开始计时</button></template>
 <div><button :disabled="busy" @click="edit(t)">编辑</button> <button @click="act(t.completed?'undo':'complete',{id:t.id})">{{t.completed?'取消完成':'完成'}}</button> <button @click="removeTask(t)">移入回收站</button></div>
-<small v-for="r in historyByTask.get(t.id)" :key="r.id">{{stamp(r.created)}} — {{r.ended?stamp(r.ended):'执行中'}} · {{clockText(duration(r,clock))}}{{r.statisticsHeld?" · 冲突记录，未计入累计":""}}</small></div></template></section></template>
+<small v-for="r in historyByTask.get(t.id)" :key="r.id">{{stamp(r.created)}} — {{r.ended?stamp(r.ended):'执行中'}} · {{clockText(duration(r,clock))}}{{r.statisticsHeld || r.heldOverlap?" · 冲突记录，未计入累计":""}}</small></div></template></section></template>
 <template v-else><label>回顾日期<input type="date" :disabled="busy" :value="day" @change="changeDay($event.target.value);$event.target.value=day"></label>
 <div class="review-summary"><strong>{{clockText(totals.today)}}</strong><small>当天有效用时 · 完成 {{tasks.filter(t=>t.completed&&localDay(t.completed)===day).length}} 项</small></div>
 <section v-if="conflict" class="review-change">

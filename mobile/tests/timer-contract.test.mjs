@@ -15,7 +15,7 @@ test('shared contract: Windows 130s plus phone 100s, no mirrored, deleted, held 
   const windows=fixture.windowsSeconds.map(([start,end],i)=>run('windows'+i,start*1000,end*1000))
   const phone={...fixture.phone, task:'a', intervals:fixture.phone.intervals.map(i=>({...i,start:t+i.start,end:t+i.end}))}
   const history=[...windows,phone,phone,run('conflict',150000,300000,{statisticsHeld:true}),
-    run('deleted',150000,200000,{deleted:1}),run('remote',200000,240000,{kind:'remote'})]
+    run('held',150000,210000,{heldOverlap:true}),run('deleted',150000,200000,{deleted:1}),run('remote',200000,240000,{kind:'remote'})]
   const {today,byTask,dayByTask}=summarizeRuns(history,clock,day)
   assert.equal(today,fixture.expectedSeconds*1000)
   assert.equal(byTask.get('a'),today)

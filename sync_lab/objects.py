@@ -33,9 +33,19 @@ def commit(db,device,p,*,native=True,adjudicated=False):
     if kind=="run" and not conflict and not adjudicated:
         periods=[(i["start"],i["end"]) for i in d.get("intervals",[]) if i.get("work") and i.get("end") is not None]
         for r in db.execute("SELECT doc FROM sync_obj WHERE kind='run' AND owner!=? AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid)",(owner,)):
-            others=json.loads(r[0]).get("intervals",[])
+            other=json.loads(r[0])
+            if other.get("heldOverlap") or other.get("deleted"):continue
+            others=other.get("intervals",[])
             if any(a<i["end"] and i["start"]<b for i in others if i.get("work") and i.get("end") is not None for a,b in periods):
                 conflict=True
+                # Only this owner's exact active revision can reach here. Its stop
+                # is authoritative even though the work credit needs arbitration.
+                # Keep the submitted intervals in the conflict record, and release
+                # live control across peers without counting the contested work.
+                if head and head["kind"]=="active":
+                    held=json.dumps(dict(d,heldOverlap=True),ensure_ascii=False)
+                    rev=db.execute("INSERT INTO sync_obj(uid,kind,doc,owner) VALUES(?,'run',?,?)",
+                                   (uid,held,owner)).lastrowid
                 break
     if conflict:db.execute("INSERT INTO sync_obj_pending VALUES(?,?,?,0)",(op,uid,json.dumps(d,ensure_ascii=False)))
     else:

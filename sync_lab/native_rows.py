@@ -200,6 +200,7 @@ def archive_row(db,t,key,removed,stamp):
                      ended=(r["end"] or 0)*1000,target=(r["seconds"] or 0)*1000,policy=r["policy"],intervals=spans,expired=bool(r["fired"]))
         else:d["value"]=dict(r)
     if head and d==json.loads(head["doc"]):return
+    if t=="timer_run":d.pop("heldOverlap",None)
     d["revision"]=d.get("revision",0)+1;d["updated"]=stamp
     objects.commit(db,"windows",dict(op=guid(),base=head["seq"] if head else 0,doc=d),native=False)
 
@@ -207,11 +208,17 @@ def drain(root,db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_native_queue'").fetchone():return
     batch=list(db.execute("SELECT * FROM sync_native_queue ORDER BY n"))
     now=int(datetime.datetime.now().timestamp()*1000)
+    executions=set()
     for row in batch:
         t=row["tab"];key=row["local"]
         if t=="attachments":
             if row["link"] is not None:note_files(root,db,row["link"])
-        else:archive_row(db,"timer_run" if t=="timer_interval" else t,key,row["removed"],now)
+        elif t in ("timer_interval","timer_run"):
+            # All trigger rows read the same final snapshot in this transaction.
+            if key not in executions:
+                archive_row(db,"timer_run",key,row["removed"],now)
+                executions.add(key)
+        else:archive_row(db,t,key,row["removed"],now)
         db.execute("DELETE FROM sync_native_queue WHERE n=?",(row["n"],))
 
 def project_files(root,db,uid,files):

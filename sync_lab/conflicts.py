@@ -8,7 +8,7 @@ def _overlapping_runs(db,incoming):
     out=[]
     for r in db.execute("SELECT seq,owner,doc FROM sync_obj WHERE kind IN ('active','run') AND seq IN (SELECT max(seq) FROM sync_obj GROUP BY uid) ORDER BY seq DESC"):
         doc=json.loads(r["doc"])
-        if doc.get("id")==incoming.get("id"):continue
+        if doc.get("id")==incoming.get("id") or doc.get("heldOverlap") or doc.get("deleted"):continue
         others=doc.get("intervals",[])
         overlaps=not periods or r["doc"] and doc.get("kind")=="active" or any(
             a<i["end"] and i["start"]<b for i in others if i.get("work") and i.get("end") is not None for a,b in periods
@@ -77,6 +77,8 @@ def adjudicate_timer(db,device,key,item,choice,custom_intervals=None):
         db.execute("UPDATE sync_obj_pending SET closed=1 WHERE op=?",(key,))
         return {"ok":True,"mode":"keep_current"}
     if choice=="accept_incoming":
+        if (item["current"] or {}).get("kind")=="active":
+            raise ValueError("当前仍有执行设备，请先在原设备结束计时再裁决")
         doc=_freeze_run(item["incoming"],"incoming")
         ack=objects.commit(db,device,dict(op=guid(),doc=doc,base=item["version"]),adjudicated=True)
         if ack["conflict"]:raise ValueError("执行状态已变化，请重新比较")

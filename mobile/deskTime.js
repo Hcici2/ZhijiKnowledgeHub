@@ -24,7 +24,7 @@ export function summarizeRuns(runs,clock,day) {
   end.setDate(end.getDate()+1)
   const spans=[]
   for(const r of new Map(runs.map(r=>[r.id,r])).values()) {
-    if(r.deleted || r.statisticsHeld || !['run','active'].includes(r.kind))continue
+    if(r.deleted || r.statisticsHeld || r.heldOverlap || !['run','active'].includes(r.kind))continue
     for(const s of r.intervals) {
       if(s.work!==true)continue
       const stop=s.end ?? (r.kind==='active' ? s.start+Math.floor(intervalLength(s,clock)) : null)

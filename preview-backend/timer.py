@@ -243,7 +243,7 @@ def _work_spans(db,low,high,now):
                 excluded.add(local)
             run=json.loads(raw)
             task=tasks.get(run.get("task"))
-            if task is None or run.get("deleted"):
+            if task is None or run.get("deleted") or run.get("heldOverlap"):
                 continue
             for s in run.get("intervals",[]):
                 a,b=s.get("start"),s.get("end")
