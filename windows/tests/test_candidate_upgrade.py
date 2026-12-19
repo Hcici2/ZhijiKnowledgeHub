@@ -98,6 +98,8 @@ def run(old, candidate):
         assert before['sync_info'] and before['attachments'] and before['records'] and before['note_tasks']
         files = {p: digest(p) for p in (data/'attachments').iterdir() if p.is_file()}
         assert files
+        public_identity = digest(data / 'tls-ca.pem')
+        assert not (data / 'tls-transport.dpapi').exists()
         print('PASS isolated 0.3.2 install, synthetic login, note, task, attachment and loopback TLS', flush=True)
         if not candidate:
             return
@@ -110,12 +112,15 @@ def run(old, candidate):
                                 str(program/'versions'/names[1]/'app/provision.py'), '--repair'], env=env,
                                check=True, timeout=45)
             assert generation() == previous and before == snapshot()
+            assert digest(data / 'tls-ca.pem') == public_identity
+            assert not (data / 'tls-transport.dpapi').exists()
             assert all(digest(p) == value for p, value in files.items())
             assert not (root/'profile/runtime/upgrade-pending/before.json').exists()
             print('PASS rollback after', fault, 'all previous SQLite rows and original hashes intact', flush=True)
 
         setup(candidate)
         assert generation().startswith(metadata['version'] + '-')
+        assert not (data / 'tls-transport.dpapi').exists(), 'probe activated LAN before commit'
         assert json.loads((bundle()/'app/build-info.json').read_text()) == metadata
         for name, expected in metadata['resources'].items():
             assert digest(bundle()/name) == expected, name
@@ -135,6 +140,8 @@ def run(old, candidate):
             assert status['running'] and status['active_address'] == '127.0.0.1'
         finally:
             service('stop')
+        assert digest(data / 'tls-ca.pem') == public_identity
+        assert (data / 'tls-transport.dpapi').is_file()
         after = snapshot()
         assert before['sync_info'] == after['sync_info'] and before['sync_ids'] == after['sync_ids']
         assert all(digest(p) == value for p, value in files.items())
