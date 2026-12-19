@@ -197,6 +197,22 @@ with sqlite3.connect(':memory:') as restored:
         with self.connection() as db, self.assertRaises(ValueError):
             native_rows.note_files(self.root,db,1)
 
+    def test_manual_backup_checks_installer_baseline_for_unlinked_legacy_media(self):
+        from unittest.mock import patch
+        with self.connection() as db:
+            db.execute("INSERT INTO attachments(id,name,size) VALUES('legacy','legacy.bin',3)")
+        path = self.original.parent / "legacy"
+        path.write_bytes(b"axc")
+        config=self.root.parent/"config"
+        config.mkdir()
+        (config/"attachment-hashes.json").write_text(json.dumps({"legacy":hashlib.sha256(b"abc").hexdigest()}))
+        with patch.dict(os.environ,ZHIJI_BACKUP_DIR=str(self.root.parent/'backups')):
+            with self.assertRaises(HTTPException):
+                with self.archive(): pass
+            path.write_bytes(b"abc")
+            with self.archive() as archive:
+                self.assertIsNone(archive.testzip())
+
     def test_unsynced_original_establishes_first_baseline(self):
         with self.connection() as db:
             db.execute("INSERT INTO attachments(id,name,size) VALUES('legacy','legacy.bin',3)")

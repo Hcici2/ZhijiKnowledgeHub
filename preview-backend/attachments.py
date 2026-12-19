@@ -103,9 +103,27 @@ def _copy_checked(archive, member, path, size, expected):
     return actual
 
 
+def _installed_baseline(data):
+    # Only an installed profile declares both sibling folders. Preview and
+    # standalone copies must never consult a different library's configuration.
+    backups = os.environ.get("ZHIJI_BACKUP_DIR")
+    if not backups or data.name != "data" or Path(backups).resolve() != data.resolve().parent / "backups":
+        return {}
+    manifest = data.resolve().parent / "config" / "attachment-hashes.json"
+    if manifest.resolve() != manifest:
+        raise ValueError("附件校验清单位置无效")
+    if not manifest.exists():
+        return {}
+    known = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(known,dict) or any(not isinstance(v,str) or not re.fullmatch("[0-9a-f]{64}",v)
+                                         for v in known.values()):
+        raise ValueError("附件校验清单无效")
+    return known
+
+
 def archive_originals(db, archive, data, source, rows, *, baseline=None, approvals=()):
     """One archive contract for settings and installer. No disk credentials or orphan cache files."""
-    known = dict(baseline or {})
+    known = _installed_baseline(data) if baseline is None else dict(baseline)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='attachment_checks'").fetchone():
         for key,h in db.execute('SELECT id,sha256 FROM attachment_checks'):
             if known.setdefault(key,h) != h:
