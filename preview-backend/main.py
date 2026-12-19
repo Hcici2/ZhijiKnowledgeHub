@@ -1427,6 +1427,9 @@ def download_backup():
     with closing(sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as source:
         with closing(sqlite3.connect(":memory:")) as snapshot:
             source.backup(snapshot)
+            if snapshot.execute("SELECT 1 FROM sqlite_master WHERE name='sync_devices'").fetchone():
+                snapshot.execute("UPDATE sync_devices SET token_hash=NULL")
+                snapshot.commit()
             if snapshot.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise HTTPException(500, "备份完整性校验失败。")
             data = snapshot.serialize()

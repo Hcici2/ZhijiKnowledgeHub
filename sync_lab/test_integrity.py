@@ -130,6 +130,25 @@ class Library(unittest.TestCase):
         with self.connection() as db:
             self.assertTrue(db.execute("SELECT 1 FROM sync_devices WHERE token_hash IS NOT NULL").fetchone())
 
+    def test_database_only_backup_does_not_carry_live_grants(self):
+        with self.connection() as db:
+            db.execute("INSERT INTO sync_devices(id,token_hash) VALUES('synthetic','synthetic-grant')")
+        repo=Path(__file__).resolve().parents[1]
+        # Do not bootstrap this deliberately minimal protocol fixture as a business DB.
+        cmd = """
+import main,sqlite3,sys
+from pathlib import Path
+main.DB_PATH=Path(sys.argv[1])
+with sqlite3.connect(':memory:') as restored:
+    restored.deserialize(main.download_backup().body)
+    assert restored.execute('SELECT token_hash FROM sync_devices').fetchone()==(None,)
+    assert restored.execute('SELECT count(*) FROM records').fetchone()==(1,)
+"""
+        subprocess.run([sys.executable,'-B','-c',cmd,str(self.db)],cwd=repo/'preview-backend',
+            env=dict(os.environ,ZHIJI_DATA_DIR=str(self.root.parent/'scratch')),check=True)
+        with self.connection() as db:
+            self.assertEqual(db.execute("SELECT token_hash FROM sync_devices").fetchone()[0],"synthetic-grant")
+
     def test_old_archive_rebuild_without_manifest(self):
         self.cache.unlink()
         with self.connection() as db:

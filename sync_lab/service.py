@@ -24,14 +24,87 @@ def private_address(value):
         raise ValueError("请选择本机局域网 IPv4 地址")
     return addr
 
-def _ensure_ca(root):
+def _dpapi(data, *, protect):
+    """Wrap a TLS-only password using the current Windows account, never machine scope."""
+    import ctypes as c
+    from ctypes import wintypes
+    class Blob(c.Structure):
+        _fields_=[("size",wintypes.DWORD),("data",c.c_void_p)]
+    crypt=c.WinDLL("crypt32",use_last_error=True)
+    call=crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+    call.argtypes=[c.POINTER(Blob),c.c_void_p,c.c_void_p,c.c_void_p,c.c_void_p,wintypes.DWORD,c.POINTER(Blob)]
+    call.restype=wintypes.BOOL
+    buffer=c.create_string_buffer(data)
+    src=Blob(len(data),c.addressof(buffer))
+    dst=Blob()
+    if not call(c.byref(src),None,None,None,None,1,c.byref(dst)):
+        raise ValueError("当前 Windows 账户无法使用同步身份，请保留资料并在原账户重试")
+    try:
+        return c.string_at(dst.data,dst.size)
+    finally:
+        c.memset(dst.data,0,dst.size)
+        c.windll.kernel32.LocalFree(c.c_void_p(dst.data))
+
+
+def _transport_password(root):
+    import os
+    if os.name!="nt":return None
+    path=root/"tls-transport.dpapi"
+    if path.exists():
+        pw=_dpapi(path.read_bytes(),protect=False)
+        if len(pw)!=64:raise ValueError("同步身份保护信息不完整")
+        return pw
+    for name in ("tls-key.pem","tls-ca-key.pem"):
+        pem=root/name
+        if pem.exists():
+            with pem.open("rb") as f:
+                if f.readline().strip()!=b"-----BEGIN PRIVATE KEY-----":
+                    raise ValueError("同步身份缺少保护信息，禁止重新生成")
+    pw=secrets.token_hex(32).encode("ascii")
+    wrapped=_dpapi(pw,protect=True)
+    if _dpapi(wrapped,protect=False)!=pw:raise ValueError("无法验证同步身份保护")
+    with path.open("xb") as out:
+        out.write(wrapped)
+    return pw
+
+
+def _transport_key(path,password,expected=None):
+    # Existing PKCS8 files are converted only after a round-trip and identity check.
+    if path.exists():
+        pem=path.read_bytes()
+        encrypted=pem.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        key=serialization.load_pem_private_key(pem,password if encrypted else None)
+        if expected is not None and key.public_key()!=expected:
+            raise ValueError("同步证书与本机身份不匹配")
+        if encrypted or not password:return key
+    else:
+        key=ec.generate_private_key(ec.SECP256R1())
+    protection=serialization.BestAvailableEncryption(password) if password else serialization.NoEncryption()
+    encoded=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,protection)
+    tmp=path.with_suffix("."+guid()+".tmp")
+    try:
+        with tmp.open("xb") as out:
+            out.write(encoded)
+        checked=serialization.load_pem_private_key(tmp.read_bytes(),password)
+        if checked.public_key()!=key.public_key():raise ValueError("同步身份保存校验失败")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return key
+
+
+def _ensure_ca(root,password):
     ca_key_file=root/"tls-ca-key.pem"
     ca_cert_file=root/"tls-ca.pem"
-    if ca_key_file.exists() and ca_cert_file.exists():
-        ca_key=serialization.load_pem_private_key(ca_key_file.read_bytes(),None)
+    if ca_key_file.exists()!=ca_cert_file.exists():
+        raise ValueError("同步身份文件不完整，已停止以避免替换原配对")
+    if ca_cert_file.exists():
         ca_cert=x509.load_pem_x509_certificate(ca_cert_file.read_bytes())
+        if ca_cert.not_valid_after_utc<=dt.datetime.now(dt.timezone.utc):
+            raise ValueError("同步证书已过期，需确认更换身份后重新配对")
+        ca_key=_transport_key(ca_key_file,password,ca_cert.public_key())
         return ca_key,ca_cert,ca_cert_file
-    ca_key=ec.generate_private_key(ec.SECP256R1())
+    ca_key=_transport_key(ca_key_file,password)
     name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Zhiji Local Sync Root")])
     now=dt.datetime.now(dt.timezone.utc)
     ca_cert=(x509.CertificateBuilder()
@@ -46,26 +119,23 @@ def _ensure_ca(root):
                                           data_encipherment=False,key_agreement=False,key_cert_sign=True,
                                           crl_sign=True,encipher_only=False,decipher_only=False),True)
              .sign(ca_key,hashes.SHA256()))
-    ca_key_file.write_bytes(ca_key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
     ca_cert_file.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
     return ca_key,ca_cert,ca_cert_file
 
 def certificate(root,addr):
     root=Path(root)
-    ca_key,ca_cert,ca_cert_file=_ensure_ca(root)
+    password=_transport_password(root)
+    ca_key,ca_cert,ca_cert_file=_ensure_ca(root,password)
     keyfile=root/"tls-key.pem"
     chainfile=root/("tls-"+str(addr)+".pem")
-    if keyfile.exists():
-        key=serialization.load_pem_private_key(keyfile.read_bytes(),None)
-    else:
-        key=ec.generate_private_key(ec.SECP256R1())
-        with keyfile.open("xb") as f:
-            f.write(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+    key=_transport_key(keyfile,password)
     regenerate=True
     if chainfile.exists():
         try:
             existing=x509.load_pem_x509_certificate(chainfile.read_bytes())
-            if existing.issuer==ca_cert.subject and existing.not_valid_after_utc>dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=7):
+            existing.verify_directly_issued_by(ca_cert)
+            names=existing.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            if existing.public_key()==key.public_key() and addr in names.get_values_for_type(x509.IPAddress) and existing.not_valid_after_utc>dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=7):
                 regenerate=False
         except Exception:
             regenerate=True
@@ -85,7 +155,7 @@ def certificate(root,addr):
               .sign(ca_key,hashes.SHA256()))
         chainfile.write_bytes(leaf.public_bytes(serialization.Encoding.PEM)+ca_cert.public_bytes(serialization.Encoding.PEM))
     pin=ca_cert.fingerprint(hashes.SHA256()).hex()
-    return chainfile,keyfile,pin,ca_cert_file
+    return chainfile,keyfile,pin,ca_cert_file,password
 
 def _ensure_meta_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS sync_events(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,device TEXT,direction TEXT,ok INTEGER NOT NULL,summary TEXT)")
@@ -110,7 +180,7 @@ class Service:
             native_rows.restore_blobs(self.root,db)
             self.library=db.execute("SELECT id FROM sync_info").fetchone()[0]
         address=private_address(address)
-        cert,key,self.pin,self.ca_cert_file=certificate(self.root,address)
+        cert,key,self.pin,self.ca_cert_file,password=certificate(self.root,address)
         self.lock=threading.Lock();self.invite=None
         self.on_activity=on_activity
         self.data_version=0
@@ -185,7 +255,7 @@ class Service:
                 except PermissionError:self.send_error(403)
                 except (ValueError,KeyError,TypeError,OverflowError,OSError):self.send_error(400)
         self.http=ThreadingHTTPServer((str(address),port),Handler)
-        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(cert,key)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(cert,key,password=password)
         self.http.socket=ctx.wrap_socket(self.http.socket,server_side=True,do_handshake_on_connect=False)
         self.address=str(address);self.port=self.http.server_port
         self.discovery=None if address.is_loopback else discover.advertise(self)

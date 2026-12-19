@@ -72,3 +72,56 @@ class SafetyTest(unittest.TestCase):
             with transaction(root/"lab.sqlite") as db:
                 self.assertEqual(db.execute("SELECT local FROM sync_ids").fetchone()[0],17)
                 self.assertEqual(json.loads(db.execute("SELECT files FROM sync_changes").fetchone()[0])[0]["id"],aid)
+
+
+@unittest.skipUnless(os.name=="nt","Windows transport identity")
+class TransportStorage(unittest.TestCase):
+    def test_fresh_identity_restart_and_missing_protection_block(self):
+        from service import Service
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            server=Service(root,"127.0.0.1")
+            pin=server.pin
+            server.close()
+            for name in ("tls-ca-key.pem","tls-key.pem"):
+                with (root/name).open("rb") as fp:
+                    self.assertEqual(fp.readline().strip(),b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            server=Service(root,"127.0.0.2")
+            self.assertEqual(server.pin,pin)
+            server.close()
+            protection=root/"tls-transport.dpapi"
+            protection.write_bytes(b"broken")
+            with self.assertRaises(ValueError):
+                Service(root,"127.0.0.1")
+            self.assertEqual(protection.read_bytes(),b"broken")
+            protection.unlink()
+            with self.assertRaises(ValueError):
+                Service(root,"127.0.0.1")
+            self.assertFalse(protection.exists())
+
+    def test_legacy_tls_keys_migrate_without_rotating_ca(self):
+        from unittest.mock import patch
+        from service import Service
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            with patch("service._transport_password",return_value=None):
+                server=Service(root,"127.0.0.1")
+                pin=server.pin
+                server.close()
+            server=Service(root,"127.0.0.1")
+            self.assertEqual(server.pin,pin)
+            server.close()
+            for name in ("tls-ca-key.pem","tls-key.pem"):
+                with (root/name).open("rb") as fp:
+                    self.assertEqual(fp.readline().strip(),b"-----BEGIN ENCRYPTED PRIVATE KEY-----")
+
+    def test_incomplete_ca_does_not_rotate_identity(self):
+        from service import Service
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            server=Service(root,"127.0.0.1")
+            server.close()
+            (root/"tls-ca.pem").unlink()
+            with self.assertRaises(ValueError):
+                Service(root,"127.0.0.1")
+            self.assertFalse((root/"tls-ca.pem").exists())

@@ -329,7 +329,7 @@ class SyncRuntime:
                         if has_sync:
                             now_sec = int(time.time())
                             cols = {r[1] for r in db.execute("PRAGMA table_info(sync_devices)")}
-                            sel = "SELECT id, last_seen, name FROM sync_devices ORDER BY last_seen DESC" if "name" in cols else "SELECT id, last_seen, '' AS name FROM sync_devices ORDER BY last_seen DESC"
+                            sel = "SELECT id, last_seen, name FROM sync_devices WHERE token_hash IS NOT NULL ORDER BY last_seen DESC" if "name" in cols else "SELECT id, last_seen, '' AS name FROM sync_devices WHERE token_hash IS NOT NULL ORDER BY last_seen DESC"
                             for r in db.execute(sel):
                                 last_seen = int(r["last_seen"] or 0)
                                 devices.append({
