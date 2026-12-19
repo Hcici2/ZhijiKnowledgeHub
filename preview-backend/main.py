@@ -316,8 +316,22 @@ def init_db():
                     INSERT INTO note_tasks_v2(id, record_id, title, due_date, completed_at, due_time, priority, deleted_at)
                     SELECT id, record_id, title, due_date, completed_at, due_time, priority, deleted_at FROM note_tasks
                 """)
+                # v0.3.1 has a records trigger that queries note_tasks. SQLite
+                # reparses it during RENAME while the original name is absent.
+                # migrate_timer below recreates it within this same transaction.
+                previous_id = conn.execute(
+                    "SELECT max(seq) FROM sqlite_sequence WHERE name='note_tasks'"
+                ).fetchone()[0] or 0
+                conn.execute("DROP TRIGGER IF EXISTS focus_note_trash")
                 conn.execute("DROP TABLE note_tasks")
                 conn.execute("ALTER TABLE note_tasks_v2 RENAME TO note_tasks")
+                if previous_id:
+                    # Never recycle a deleted task ID, including an empty old table.
+                    changed = conn.execute(
+                        "UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='note_tasks'", (previous_id,)
+                    )
+                    if not changed.rowcount:
+                        conn.execute("INSERT INTO sqlite_sequence(name,seq) VALUES('note_tasks',?)", (previous_id,))
                 conn.execute("CREATE INDEX IF NOT EXISTS note_tasks_record ON note_tasks(record_id)")
 
             # 读取当前已经存在的字段
@@ -360,6 +374,8 @@ def init_db():
             """)
 
             migrate_timer(conn)
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='focus_note_trash' AND tbl_name='records'").fetchone():
+                raise RuntimeError("任务计时联动未能恢复，升级已回退。")
             if "revision" not in {row[1] for row in conn.execute("PRAGMA table_info(records)")}:
                 conn.execute("ALTER TABLE records ADD COLUMN revision TEXT")
             conn.execute("UPDATE records SET revision=lower(hex(randomblob(16))) WHERE revision IS NULL OR revision=''")

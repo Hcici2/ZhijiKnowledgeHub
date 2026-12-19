@@ -149,6 +149,34 @@ with sqlite3.connect(':memory:') as restored:
         with self.connection() as db:
             self.assertEqual(db.execute("SELECT token_hash FROM sync_devices").fetchone()[0],"synthetic-grant")
 
+    def test_new_peer_reads_cold_restore_over_real_tls(self):
+        import http.client
+        import ssl
+        from service import Service
+        dest=self.root.parent / 'cold'
+        with self.archive() as z:
+            z.extractall(dest)
+        with self.assertRaises(FileNotFoundError):
+            blobs.read(dest,self.digest,0)
+        server=Service(dest,'127.0.0.1',dbpath=dest/'zhiji.db')
+        self.addCleanup(server.close)
+        ctx=ssl.create_default_context(cafile=str(server.ca_cert_file))
+
+        def post(path, fields, token=""):
+            with closing(http.client.HTTPSConnection('127.0.0.1',server.port,context=ctx,timeout=5)) as con:
+                con.request('POST',path,json.dumps(dict(protocol=1,**fields)),{'Authorization':'Bearer '+token})
+                response=con.getresponse()
+                self.assertEqual(response.status,200)
+                return json.loads(response.read())
+
+        peer=post('/pair',{'code':server.invitation().split('|')[-1]})['token']
+        latest=post('/exchange',{'checkpoint':0},peer)['changes'][-1]
+        self.assertEqual(latest['doc']['files'][0]['hash'],self.digest)
+        block=post('/blob/get',{'hash':self.digest,'offset':0},peer)
+        raw=base64.b64decode(block['data'],validate=True)
+        self.assertEqual((len(raw),hashlib.sha256(raw).hexdigest()),(4,self.digest))
+        self.assertTrue(post('/finish',{},peer)['ok'])
+
     def test_old_archive_rebuild_without_manifest(self):
         self.cache.unlink()
         with self.connection() as db:
