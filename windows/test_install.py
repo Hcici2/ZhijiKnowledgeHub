@@ -16,10 +16,14 @@ from urllib.request import Request,build_opener,HTTPCookieProcessor,ProxyHandler
 from zipfile import ZipFile
 
 exe=Path(sys.argv[1]).resolve()
-url='http://127.0.0.1:18766'
+# Never probe the ordinary desktop port or reuse a caller's test port.
+with socket.socket() as listener:
+    listener.bind(('127.0.0.1',0))
+    port=listener.getsockname()[1]
+url=f'http://127.0.0.1:{port}'
 with tempfile.TemporaryDirectory(prefix='zh-n1-package-') as temp:
     root=Path(temp)
-    env={**os.environ,'ZHIJI_N1_SANDBOX':temp,'PATH':str(Path(os.environ['WINDIR'])/'System32'),'PYTHONDONTWRITEBYTECODE':'1'}
+    env={**os.environ,'ZHIJI_N1_SANDBOX':temp,'ZH_TEST_PORT':str(port),'PATH':str(Path(os.environ['WINDIR'])/'System32'),'PYTHONDONTWRITEBYTECODE':'1'}
     env.pop('PYTHONHOME',None)
     env.pop('PYTHONPATH',None)
     def setup(*args,fail=False,inject=False):
@@ -32,6 +36,13 @@ with tempfile.TemporaryDirectory(prefix='zh-n1-package-') as temp:
         bundle=program/'versions'/generation()
         result=subprocess.run([str(bundle/'runtime/python.exe'),'-B',str(bundle/'app/desktop.py'),action,'--headless'],env=env,capture_output=True,timeout=30)
         if bool(result.returncode)!=fail: raise AssertionError((result.returncode,result.stderr.decode(errors='replace')))
+        if not fail and action=='start':
+            state=json.loads((profile/'runtime/instance.json').read_text())
+            with client().open(url+'/api/desktop/status', timeout=4) as reply:
+                if json.load(reply)['instance'] != state['token']:
+                    raise RuntimeError('未能验证独立测试实例，停止测试')
+        # The PID marker is removed before Windows releases file and DLL handles.
+        if action=='stop': time.sleep(1)
     def client():
         return build_opener(ProxyHandler({}),HTTPCookieProcessor(CookieJar()))
     http=client()
@@ -50,13 +61,13 @@ with tempfile.TemporaryDirectory(prefix='zh-n1-package-') as temp:
         for module in ('main','attachments','local_auth','excel_export','record_export'):
             source=subprocess.check_output(['git','show',f'8a547b7:preview-backend/{module}.py'],cwd=repo)
             (old/(module+'.py')).write_bytes(source)
-        subprocess.run([sys.executable,'-c',"import main; r=main.create_record(main.RecordCreate(content='旧版测试笔记'))['record']; main.create_task(main.NoteTaskCreate(record_id=r['id'],title='旧版测试待办'))"],cwd=old,check=True)
+        subprocess.run([sys.executable,'-B','-c',"import main, pathlib; assert main.DB_PATH.resolve()==pathlib.Path('data/zhiji.db').resolve(); r=main.create_record(main.RecordCreate(content='旧版测试笔记'))['record']; main.create_task(main.NoteTaskCreate(record_id=r['id'],title='旧版测试待办'))"],cwd=old,check=True)
         profile.mkdir()
         shutil.copytree(old/'data',profile/'data')
     setup()
     g1=generation()
     with socket.socket() as foreign:
-        foreign.bind(('127.0.0.1',18766))
+        foreign.bind(('127.0.0.1',port))
         foreign.listen()
         launch('start',fail=True)
     password={'password':secrets.token_urlsafe(20)}
