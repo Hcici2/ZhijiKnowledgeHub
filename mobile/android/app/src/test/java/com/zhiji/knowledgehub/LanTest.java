@@ -136,6 +136,14 @@ public class LanTest {
                 fail("expected wrong code rejection");
             }catch(IOException expected){assertTrue(expected.getMessage().contains("403"));}
             JSONObject pair=new JSONObject().put("op","pair").put("invite",invite);
+            // A mismatched local library must not consume the valid invitation.
+            try(SQLiteDatabase other=VaultTest.library()){
+                LanSync.install(other);
+                LanSync.set(other,"library",UUID.randomUUID().toString());
+                try{LanSync.action(ctx,other,pair);fail("expected different library rejection");}
+                catch(IOException rejected){assertTrue(rejected.getMessage().contains("资料库"));}
+                assertFalse(ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE).contains("host"));
+            }
             JSONObject connected=LanSync.action(ctx,db,pair);
             assertEquals("0",connected.getString("last"));
             android.content.SharedPreferences prefs=ctx.getSharedPreferences("lan-peer-v1",Context.MODE_PRIVATE);

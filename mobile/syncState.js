@@ -34,8 +34,16 @@ export function validateInvite(raw) {
   return ''
 }
 
-export function classifySyncError(error) {
+export function classifySyncError(error, operation) {
   const text = String(error?.message || error || '').trim()
+  if (operation === 'pair') {
+    let message = text || '配对失败，请检查电脑同步中心。'
+    if (text.includes('403')) message = '配对邀请无效、已使用或已过期，请在电脑重新生成。'
+    else if (/timed? ?out|failed to connect|refused|超时|unreachable/i.test(text)) {
+      message = '连不上电脑，请确认两端在同一局域网，电脑同步服务正在监听，并使用当前地址的新二维码。'
+    }
+    return {code: 'pair_failed', revoked: false, fatal: false, offerLocalUnpair: false, message}
+  }
   if (text.includes('403') || text.includes('撤销') || text.includes('授权无效')) {
     return {
       code: 'revoked',

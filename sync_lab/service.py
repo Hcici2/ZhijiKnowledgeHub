@@ -8,6 +8,7 @@ import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
 from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -169,6 +170,9 @@ def _record_event(db,device,direction,ok,summary):
     db.execute("INSERT INTO sync_events(at,device,direction,ok,summary) VALUES(?,?,?,?,?)",(int(time.time()*1000),device,direction,1 if ok else 0,summary))
     db.execute("DELETE FROM sync_events WHERE id NOT IN (SELECT id FROM sync_events ORDER BY id DESC LIMIT 40)")
 
+class LibraryMismatch(Exception):
+    """A valid invitation was presented for a different library."""
+
 class Service:
     def __init__(self,root,address,port=0,dbpath=None,on_activity=None):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
@@ -182,6 +186,7 @@ class Service:
         address=private_address(address)
         cert,key,self.pin,self.ca_cert_file,password=certificate(self.root,address)
         self.lock=threading.Lock();self.invite=None
+        self._pending = {}  # Bound to this listener, digest only, no access until confirmation.
         self.on_activity=on_activity
         self.data_version=0
         self.transfer_status=""
@@ -196,16 +201,15 @@ class Service:
                     size=int(self.headers.get("Content-Length",0))
                     if not 1<=size<=2*1024*1024:raise ValueError("请求大小无效")
                     data=json.loads(self.rfile.read(size))
-                    if self.path=="/pair":result=owner.pair(data)
+                    if self.path in ("/pair", "/pair/checked"):
+                        result=owner.pair(data, checked=self.path=="/pair/checked")
                     elif self.path in ("/finish","/ping","/exchange","/objects","/blob/put","/blob/get","/conflicts","/unpair"):
                         if type(data.get("protocol")) is not int or data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
                         mutated=False
-                        with transaction(owner.db) as db:
-                            _ensure_meta_tables(db)
-                            device=db.execute("SELECT id FROM sync_devices WHERE token_hash=?",(digest(self.headers.get("Authorization","")),)).fetchone()
-                            if not device:raise PermissionError()
-                            dev_id=device[0]
-                            if self.path=="/finish":
+                        with owner.authorized(self.headers.get("Authorization",""), self.path) as (db,dev_id):
+                            if dev_id is None:  # Cancel an unconfirmed offer, not an older active grant.
+                                result={"ok":True}
+                            elif self.path=="/finish":
                                 now=int(time.time()*1000)
                                 db.execute("UPDATE sync_devices SET success_at=? WHERE id=?",(now,dev_id))
                                 _record_event(db,dev_id,"finish",True,"手机确认已完成本轮同步")
@@ -252,6 +256,7 @@ class Service:
                     result["protocol"]=1
                     raw=json.dumps(result,ensure_ascii=False).encode()
                     self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+                except LibraryMismatch:self.send_error(409)
                 except PermissionError:self.send_error(403)
                 except (ValueError,KeyError,TypeError,OverflowError,OSError):self.send_error(400)
         self.http=ThreadingHTTPServer((str(address),port),Handler)
@@ -266,7 +271,42 @@ class Service:
             expires=time.monotonic()+180
             self.invite=(digest(code),expires)
         return f"ZH1|{self.address}|{self.port}|{self.pin}|{code}"
-    def pair(self,data):
+    def _expire_pending(self):
+        now = time.monotonic()
+        self._pending = {key: grant for key, grant in self._pending.items() if grant[0] > now}
+
+    @contextmanager
+    def authorized(self, authorization, route):
+        # Older phones validate the library only after /pair. A one-use offer is
+        # confirmed by their first successful authenticated request, never by /pair.
+        key = digest(authorization)
+        with self.lock:
+            self._expire_pending()
+            offer = self._pending.get(key)
+            with transaction(self.db) as db:
+                if offer is None:
+                    row = db.execute("SELECT id FROM sync_devices WHERE token_hash=?", (key,)).fetchone()
+                    if not row:
+                        raise PermissionError()
+                    device = row[0]
+                elif route == "/unpair":
+                    device = None
+                else:
+                    _, device, name, prior = offer
+                    current = db.execute("SELECT token_hash FROM sync_devices WHERE id=?", (device,)).fetchone()
+                    # Revocation or replacement since issuing the offer takes precedence.
+                    if (tuple(current) if current else None) != prior:
+                        raise PermissionError()
+                    db.execute("""INSERT INTO sync_devices(id,token_hash,last_seen,name) VALUES(?,?,?,?)
+                               ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash,
+                               last_seen=excluded.last_seen, name=excluded.name""",
+                               (device, key, int(time.time()), name))
+                    _record_event(db, device, "pair", True, "完成安全配对："+name)
+                yield db,device
+            # A malformed request rolls back both activation and business writes.
+            self._pending.pop(key,None)
+
+    def pair(self,data,*,checked=False):
         if type(data.get("protocol")) is not int or data["protocol"]!=1:raise ValueError("同步协议版本不兼容")
         code=data.get("code")
         if not isinstance(code,str) or not code:raise PermissionError()
@@ -278,10 +318,19 @@ class Service:
             name=str(data.get("deviceName","")).strip()[:64] or ("Android 设备 "+device[:6])
             token=secrets.token_urlsafe(32)
             with transaction(self.db) as db:
-                _ensure_meta_tables(db)
-                db.execute("INSERT OR REPLACE INTO sync_devices(id,token_hash,last_seen,name) VALUES(?,?,?,?)",(device,digest("Bearer "+token),int(time.time()),name))
                 library=db.execute("SELECT id FROM sync_info").fetchone()[0]
-                _record_event(db,device,"pair",True,"完成安全配对："+name)
+                if checked:
+                    if not isinstance(data.get("library"),str) or not data["library"]:
+                        raise ValueError("缺少已绑定资料库")
+                    if data["library"] != library:
+                        raise LibraryMismatch()
+                prior=db.execute("SELECT token_hash FROM sync_devices WHERE id=?", (device,)).fetchone()
+            self._expire_pending()
+            self._pending = {k:v for k,v in self._pending.items() if v[1]!=device}
+            if len(self._pending) >= 32:
+                raise ValueError("等待确认的配对过多，请稍后重试")
+            self._pending[digest("Bearer "+token)] = (
+                time.monotonic()+180, device, name, tuple(prior) if prior else None)
             self.invite=None
         return {"protocol":1,"device":device,"token":token,"library":library}
     def close(self):

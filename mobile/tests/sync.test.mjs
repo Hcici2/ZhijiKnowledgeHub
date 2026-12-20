@@ -598,3 +598,15 @@ test('S23 数量只接受非负安全整数与 ASCII 十进制数字，不猜测
   assert.equal(formatRetryDelay(5000),'5 秒后重试')
   assert.equal(formatRetryDelay('120000'),'2 分钟后重试')
 })
+
+test('pair errors never tell the user to unlink an unrelated library', () => {
+  for (const message of ['配对邀请无效（HTTP 403）', '此测试资料库已绑定其他电脑资料库', 'connect timed out']) {
+    const issue = classifySyncError(new Error(message), 'pair')
+    assert.equal(issue.revoked, false)
+    assert.equal(issue.offerLocalUnpair, false)
+    assert.doesNotMatch(issue.message, /仅解除|撤销/)
+  }
+  assert.match(classifySyncError('HTTP 403', 'pair').message, /重新生成/)
+  assert.match(classifySyncError('failed to connect after 6000ms', 'pair').message, /监听/)
+  assert.equal(classifySyncError('HTTP 403').revoked, true)
+})

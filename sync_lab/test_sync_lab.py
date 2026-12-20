@@ -7,11 +7,69 @@ import ssl
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from journal import apply,exchange,guid,transaction,wire
 from service import Service
 
 class TransportTest(unittest.TestCase):
+    def test_checked_pair_mismatch_and_legacy_activation(self):
+        """A phone refusing a different library must not rotate the previous grant."""
+        with tempfile.TemporaryDirectory() as tmp:
+            service=Service(tmp,"127.0.0.1")
+            try:
+                ctx=ssl.create_default_context(cafile=str(service.ca_cert_file))
+                def post(path, data, token=""):
+                    conn=http.client.HTTPSConnection(service.address,service.port,context=ctx,timeout=5)
+                    try:
+                        conn.request("POST",path,json.dumps({"protocol":1,**data}),{"Authorization":"Bearer "+token})
+                        res=conn.getresponse()
+                        return res.status,json.loads(res.read()) if res.status==200 else {}
+                    finally:conn.close()
+                def grant():
+                    return {"code": service.invitation().split("|")[-1],"identity":"a"*64,"deviceName":"synthetic"}
+                def rows():
+                    with transaction(service.db) as db:
+                        return tuple(tuple(r) for r in db.execute("SELECT id,success_at FROM sync_devices")),db.execute(
+                            "SELECT count(*) FROM sync_events WHERE direction='pair'").fetchone()[0]
+                _,stale=post("/pair",grant())
+                self.assertEqual(rows(),((),0), "unconfirmed phone was recorded as paired")
+                self.assertEqual(post("/unpair",{},stale["token"])[0],200)
+                self.assertEqual(post("/ping",{},stale["token"])[0],403)
+                req=grant()
+                self.assertEqual(post("/pair/checked",dict(req,library=guid()))[0],409)
+                self.assertEqual(post("/pair/checked",dict(req,library=guid(),protocol=True))[0],400)
+                self.assertEqual(post("/pair/checked",dict(req,library=guid(),code="expired"))[0],403)
+                self.assertEqual(post("/pair/checked",req)[0],400)
+                self.assertEqual(rows(),((),0))
+                code,p=post("/pair/checked",dict(req,library=service.library))
+                self.assertEqual(code,200)
+                self.assertEqual(rows(),((),0))
+                self.assertEqual(post("/pair",req)[0],403)
+                self.assertEqual(post("/ping",{},p["token"])[0],200)
+                self.assertEqual(post("/finish",{},p["token"])[0],200)
+                old=rows()
+                self.assertEqual(old[1],1)
+                self.assertGreater(old[0][0][1],0)
+                # Old clients checked the library *after* receiving a token, then abandoned it.
+                _,abandoned=post("/pair",grant())
+                self.assertEqual(rows(),old)
+                self.assertEqual(post("/ping",{},p["token"])[0],200)
+                _,replacement=post("/pair",grant())
+                self.assertEqual(post("/ping",{},abandoned["token"])[0],403)
+                self.assertEqual(post("/ping",{},replacement["token"])[0],200)
+                self.assertEqual(post("/ping",{},p["token"])[0],403)
+                self.assertEqual(rows(),(old[0],2))
+                _,expired=post("/pair",grant())
+                with unittest.mock.patch("service.time.monotonic",return_value=time.monotonic()+181):
+                    self.assertEqual(post("/ping",{},expired["token"])[0],403)
+                self.assertEqual(rows(),(old[0],2))
+                _,pending=post("/pair",grant())
+                self.assertEqual(post("/unpair",{},replacement["token"])[0],200)
+                self.assertEqual(post("/ping",{},pending["token"])[0],403)
+                self.assertEqual(rows(),((),2))
+            finally:service.close()
+
     def test_pair_exchange_conflict_replay_revoke(self):
         address=os.environ.get("ZH_LAB_TEST_IP","127.0.0.1")
         with tempfile.TemporaryDirectory() as tmp:

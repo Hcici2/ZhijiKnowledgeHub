@@ -38,6 +38,9 @@ proguard/
 # Android Studio captures folder
 captures/
 
+# Android Studio local project metadata (machine-specific SDK, caches and workspace)
+.idea/
+
 # IntelliJ
 *.iml
 .idea/workspace.xml

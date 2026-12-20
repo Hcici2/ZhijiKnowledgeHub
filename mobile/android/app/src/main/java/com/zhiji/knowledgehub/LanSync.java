@@ -154,6 +154,12 @@ final class LanSync {
         try{byte[] bytes=payload.toString().getBytes("UTF-8");c.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=c.getOutputStream()){out.write(bytes);}
             int code=c.getResponseCode();
+            if(route.equals("/pair") || route.equals("/pair/checked")){
+                if(code==403)throw new IOException("配对邀请无效、已用过或已过期，请在电脑重新生成（HTTP 403）");
+                if(code==409)throw new IOException("本机已绑定其他电脑资料库。请打开原电脑上的同一资料库，现有资料和授权未改变。");
+                if(code==404 && route.equals("/pair/checked"))
+                    throw new IOException("电脑候选版不支持配对前资料库核对，请先更新电脑候选版。");
+            }
             if(code==403)throw new AuthException("同步授权无效或已在电脑端撤销（HTTP 403）");
             if(code==400)throw new ProtocolException("同步请求被拒绝（HTTP 400），请检查协议版本或数据状态");
             if(code!=200)throw new IOException("同步服务返回 "+code);
@@ -352,9 +358,14 @@ final class LanSync {
             if(pref.contains("host"))throw new IOException("请先解除当前配对");
             String proof=LanCredentials.identity(identity,firstPair);
             String model=(Build.MODEL!=null&&!Build.MODEL.trim().isEmpty())?Build.MODEL.trim():"Android 设备";
-            JSONObject result=request(v[1],port,v[3],"/pair","",new JSONObject().put("protocol",1).put("code",v[4]).put("identity",proof).put("deviceName",model));
+            String known=get(db,"library","");
+            JSONObject requestBody=new JSONObject().put("protocol",1).put("code",v[4]).put("identity",proof).put("deviceName",model);
+            // An old listener ignores unknown fields on /pair. Never let it rotate a
+            // grant before a previously linked phone has verified its library.
+            if(!known.isEmpty())requestBody.put("library",known);
+            JSONObject result=request(v[1],port,v[3],known.isEmpty()?"/pair":"/pair/checked","",requestBody);
             if(result.optInt("protocol")!=1)throw new ProtocolException("同步协议版本不兼容，已拒绝配对");
-            String library=result.getString("library"),known=get(db,"library","");
+            String library=result.getString("library");
             if(!known.isEmpty()&&!known.equals(library))throw new IOException("此测试资料库已绑定其他电脑资料库");
             String device=result.getString("device");
             if(!LanCredentials.bind(pref.edit(),v[3],device,result.getString("token"))

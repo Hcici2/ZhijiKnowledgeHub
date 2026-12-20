@@ -74,9 +74,9 @@ async function action(op, extra = {}) {
       msg.value = describeUnpairResult(info.value)
     }
   } catch (e) {
-    const detail = classifySyncError(e)
+    const detail = classifySyncError(e, op)
     msg.value = detail.message
-    if (op === 'forget' || detail.revoked) suggestLocalUnpair.value = true
+    suggestLocalUnpair.value = op === 'forget' || detail.revoked
   } finally {
     running.value = false
   }
