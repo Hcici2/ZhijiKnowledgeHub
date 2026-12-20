@@ -55,8 +55,8 @@ let lastDataVersion: number | null = null
 let disposed = false
 
 const statePresentation = computed(() => describeSyncState(status.value))
-const onlineCount = computed(() => status.value?.devices.filter(device => device.online).length ?? 0)
-const lastSyncLabel = computed(() => formatSyncTime(status.value?.last_sync_at))
+const recentCount = computed(() => status.value?.devices.filter(device => device.online).length ?? 0)
+const lastSyncLabel = computed(() => status.value ? formatSyncTime(status.value.last_sync_at) : '—')
 
 function applyStatus(next: SyncStatus, fromParent = false) {
   const pair = pairInfo.value
@@ -276,13 +276,13 @@ onBeforeUnmount(() => {
 
         <dl class="sync-metrics">
           <div class="sync-metric-box">
-            <dt>最近同步时间</dt>
+            <dt>最近成功同步</dt>
             <dd>{{ lastSyncLabel }}</dd>
           </div>
           <div class="sync-metric-box">
-            <dt>已连接设备</dt>
+            <dt>近期访问 / 已配对</dt>
             <dd>
-              {{ status ? `${onlineCount} / ${status.devices.length} 台` : '—' }}
+              {{ status ? `${recentCount} / ${status.devices.length} 台` : '—' }}
             </dd>
           </div>
           <div class="sync-metric-box">
@@ -385,8 +385,8 @@ onBeforeUnmount(() => {
 
           <label class="sync-toggle-row">
             <span class="sync-toggle-copy">
-              <strong>自动同步变更</strong>
-              <small>在笔记、待办或每日回顾保存后自动准备变更并响应手机端同步。</small>
+              <strong>自动同步变更（本机偏好）</strong>
+              <small>此开关仅保存偏好。当前由手机发起同步，请在手机的「设备与同步」中开启自动同步。</small>
             </span>
             <input
               type="checkbox"
@@ -411,8 +411,8 @@ onBeforeUnmount(() => {
 
           <label class="sync-toggle-row">
             <span class="sync-toggle-copy">
-              <strong>仅 Wi-Fi 同步附件</strong>
-              <small>限制图片与文档附件仅在 Wi-Fi 局域网下传输，避免消耗移动流量。</small>
+              <strong>仅 Wi-Fi 同步附件（本机偏好）</strong>
+              <small>此开关仅保存偏好。附件的实际传输限制由手机端的 Wi-Fi 设置决定。</small>
             </span>
             <input
               type="checkbox"
@@ -451,17 +451,17 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 已连接设备 -->
+      <!-- 配对授权、访问和成功回执分别展示 -->
       <div class="sync-card" aria-labelledby="sync-devices-heading">
         <div class="sync-section-head">
-          <h3 id="sync-devices-heading">已连接设备</h3>
+          <h3 id="sync-devices-heading">已配对设备</h3>
           <span class="sync-muted">
             {{ status ? `共 ${status.devices.length} 台授权设备` : '' }}
           </span>
         </div>
 
         <div v-if="!status || !status.devices.length" class="sync-empty-box">
-          暂未连接任何手机设备。点击上方「配对新设备」生成二维码或手动配对串即可绑定。
+          暂无已配对手机。点击上方「配对新设备」生成二维码或手动配对串即可绑定。
         </div>
 
         <ul v-else class="sync-device-list">
@@ -471,11 +471,15 @@ onBeforeUnmount(() => {
                 <AppIcon name="device" :size="16" />
                 <strong>{{ device.name }}</strong>
                 <span class="sync-device-state" :class="device.online ? 'online' : 'offline'">
-                  {{ device.online ? '近期连接' : '连接待确认' }}
+                  {{ device.online ? '近期访问' : '已配对' }}
                 </span>
+                <span class="sync-device-meta">设备标识 {{ device.id.slice(0, 8) }}</span>
               </div>
               <p class="sync-device-meta">
-                设备标识 {{ device.id.slice(0, 8) }} · 最近同步 {{ formatSyncTime(device.last_seen) }}
+                最近访问 {{ device.last_seen ? formatSyncTime(device.last_seen) : '暂无记录' }}
+              </p>
+              <p class="sync-device-meta">
+                最近成功同步 {{ formatSyncTime(device.last_sync_at) }}
               </p>
             </div>
 
@@ -861,6 +865,7 @@ button:disabled {
   color: var(--zh-muted);
 }
 .sync-device-meta {
+  margin: 0;
   color: var(--zh-muted);
   font-size: var(--zh-meta);
   font-variant-numeric: tabular-nums;

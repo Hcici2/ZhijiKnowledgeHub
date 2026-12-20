@@ -28,7 +28,12 @@ async function scenario(browser, outage) {
       return send({sync_integrated: true})
     }
     if (key === '/api/sync/check') {
-      Object.assign(status, {running: true, state: 'ready', active_address: status.bind_address,
+      Object.assign(status, {running: true, state: 'connected', active_address: status.bind_address,
+        devices: [
+          {id:'synthetic-a', name:'新手机', online:true, last_seen:1700000500000, last_sync_at:0},
+          {id:'synthetic-b', name:'旧手机', online:false, last_seen:1700000400000, last_sync_at:1700000100000}
+        ],
+        last_sync_at:1700000100000,
         available_addresses: [status.bind_address], active_port: 38999, last_error: ''})
       return send(status)
     }
@@ -56,6 +61,12 @@ async function scenario(browser, outage) {
       await button('重新连接').click({timeout: 3000})
       await button('检查本机变更').waitFor({timeout: 3000})
       await page.locator('.sync-endpoint-chip').filter({hasText:'192.168.10.11:38999'}).waitFor({timeout: 3000})
+      const first = page.locator('.sync-device-row').filter({hasText:'新手机'})
+      const second = page.locator('.sync-device-row').filter({hasText:'旧手机'})
+      assert.match(await first.innerText({timeout:3000}), /最近访问\s*\d{4}/)
+      assert.match(await first.innerText(), /最近成功同步\s*尚未同步/)
+      assert.match(await second.innerText(), /最近成功同步\s*\d{4}/)
+      assert.doesNotMatch(await page.locator('.sync-center').innerText(), /已连接设备/)
       assert.deepEqual(errors, [])
       console.log('manual reconnect: retained pinned IP, disabled auto-reconnect, restored endpoint')
       return

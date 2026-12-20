@@ -321,7 +321,9 @@ class SyncRuntime:
             history: list[dict[str, Any]] = []
             conflict_count = 0
             pending_count = None
-            last_sync_at = self._service.last_sync_at if self._service else 0
+            # A revoked peer's receipt may still be cached by the live service.
+            # Use only durable /finish receipts for currently authorized peers.
+            last_sync_at = 0
             if self.db_path.exists():
                 try:
                     with sync_transaction(self.db_path) as db:
@@ -329,17 +331,21 @@ class SyncRuntime:
                         if has_sync:
                             now_sec = int(time.time())
                             cols = {r[1] for r in db.execute("PRAGMA table_info(sync_devices)")}
-                            sel = "SELECT id, last_seen, name FROM sync_devices WHERE token_hash IS NOT NULL ORDER BY last_seen DESC" if "name" in cols else "SELECT id, last_seen, '' AS name FROM sync_devices WHERE token_hash IS NOT NULL ORDER BY last_seen DESC"
+                            name = "name" if "name" in cols else "'' AS name"
+                            success = "success_at" if "success_at" in cols else "0 AS success_at"
+                            sel = (f"SELECT id, last_seen, {name}, {success} FROM sync_devices "
+                                   "WHERE token_hash IS NOT NULL ORDER BY last_seen DESC")
                             for r in db.execute(sel):
                                 last_seen = int(r["last_seen"] or 0)
+                                success_at = int(r["success_at"] or 0)
+                                last_sync_at = max(last_sync_at, success_at)
                                 devices.append({
                                     "id": r["id"],
                                     "name": r["name"] or f"Android 设备 {r['id'][:6]}",
                                     "last_seen": last_seen * 1000 if last_seen else 0,
+                                    "last_sync_at": success_at,
                                     "online": bool(running and last_seen and 0 <= (now_sec - last_seen) <= ONLINE_WINDOW_SECONDS),
                                 })
-                                if "success_at" in cols:
-                                    last_sync_at=max(last_sync_at,db.execute("SELECT success_at FROM sync_devices WHERE id=?",(r["id"],)).fetchone()[0])
                             c1 = db.execute("SELECT count(*) FROM sync_conflicts WHERE closed=0").fetchone()[0]
                             c2 = db.execute("SELECT count(*) FROM sync_obj_pending WHERE closed=0").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='sync_obj_pending'").fetchone() else 0
                             conflict_count = int(c1 + c2)

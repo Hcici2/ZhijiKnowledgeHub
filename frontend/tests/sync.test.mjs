@@ -39,7 +39,7 @@ function baseStatus(overrides = {}) {
   }
 }
 
-test('同步状态文案准确覆盖关闭、等待配对、已连接、冲突与异常', () => {
+test('同步状态区分关闭、等待配对、近期访问、冲突与异常', () => {
   assert.equal(describeSyncState(null).badge, '读取中')
 
   const stopped = describeSyncState(baseStatus({ enabled: false, running: false, state: 'stopped' }))
@@ -55,8 +55,9 @@ test('同步状态文案准确覆盖关闭、等待配对、已连接、冲突�
     state: 'connected',
     devices: [{ id: 'dev-1', name: 'Pixel', last_seen: 1700000000000, online: true }]
   }))
-  assert.equal(connected.badge, '已连接')
-  assert.match(connected.summary, /1 台设备近期连接/)
+  assert.equal(connected.badge, '近期访问')
+  assert.match(connected.summary, /1 台设备近期访问/)
+  assert.match(connected.summary, /首次同步/)
 
   const conflict = describeSyncState(baseStatus({ state: 'conflict', conflict_count: 2 }))
   assert.equal(conflict.badge, '待处理冲突 (2)')
@@ -66,6 +67,18 @@ test('同步状态文案准确覆盖关闭、等待配对、已连接、冲突�
   assert.equal(errored.badge, '服务异常')
   assert.equal(errored.tone, 'danger')
   assert.equal(errored.summary, '端口占用')
+})
+
+test('旧连接标识不代表设备当前在线，成功确认后不再提示首次同步', () => {
+  const peer = { id: 'a', online: false, last_seen: 1700000000000, last_sync_at: 1700000000000 }
+  const stale = baseStatus({state: 'connected', devices: [peer], last_sync_at: peer.last_sync_at})
+  assert.equal(describeSyncState(stale).badge, '已配对')
+  assert.equal(describeSyncState({...stale, devices: []}).badge, '等待配对')
+  const recent = describeSyncState({...stale, devices: [{...peer, online: true}]})
+  assert.equal(recent.badge, '近期访问')
+  assert.doesNotMatch(recent.summary, /首次同步|已连接/)
+  assert.equal(directionLabel('finish'), '同步确认')
+  assert.equal(directionLabel('unpair'), '解除配对')
 })
 
 test('最近同步时间与配对倒计时格式化正确处理空值与边界', () => {

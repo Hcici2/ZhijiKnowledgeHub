@@ -6,6 +6,8 @@ export interface SyncDevice {
   id: string
   name: string
   last_seen: number
+  last_sync_at: number
+  /** A short window of authenticated access, not a live socket. */
   online: boolean
 }
 
@@ -144,7 +146,7 @@ export function describeSyncState(status: SyncStatus | null): SyncStatePresentat
   const endpoint = status.active_address && status.active_port
     ? `${status.active_address}:${status.active_port}`
     : ''
-  const onlineCount = status.devices.filter(device => device.online).length
+  const recentCount = status.devices.filter(device => device.online).length
 
   if (status.state === 'error') {
     return {
@@ -167,18 +169,17 @@ export function describeSyncState(status: SyncStatus | null): SyncStatePresentat
       summary: `检测到 ${status.conflict_count} 条双端修改冲突，请核对后选择保留或合并方案。`
     }
   }
-  if (status.state === 'connected' || onlineCount > 0) {
+  if (recentCount > 0) {
+    const hint = status.last_sync_at ? '' : '等待手机确认首次同步，请在手机端检查自动同步设置。'
     return {
-      badge: '已连接',
+      badge: '近期访问',
       tone: 'active',
-      summary: endpoint
-        ? `当前有 ${onlineCount} 台设备近期连接，服务监听于 ${endpoint}。`
-        : `当前有 ${onlineCount} 台设备近期连接，等待下一轮交换。`
+      summary: `${recentCount} 台设备近期访问过本机${endpoint ? `（${endpoint}）` : ''}。${hint}`
     }
   }
-  if (status.state === 'listening' || status.devices.length > 0) {
+  if (status.devices.length > 0) {
     return {
-      badge: '待同步',
+      badge: '已配对',
       tone: 'active',
       summary: endpoint
         ? `已授权 ${status.devices.length} 台设备，监听地址 ${endpoint}，等待同一局域网下的手机连接。`
@@ -282,6 +283,8 @@ export function directionLabel(direction: string): string {
     push: '接收',
     pull: '发送',
     pair: '配对',
+    finish: '同步确认',
+    unpair: '解除配对',
     revoke: '撤销授权',
     conflict: '冲突处理'
   }
