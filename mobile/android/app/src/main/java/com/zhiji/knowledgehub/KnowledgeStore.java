@@ -19,7 +19,35 @@ import java.util.*;
 
 @CapacitorPlugin(name="KnowledgeStore")
 public class KnowledgeStore extends Plugin {
-    private SQLiteOpenHelper helper;
+    volatile SQLiteOpenHelper helper;
+    volatile String accountId="";
+    synchronized void selectWorkspace(String uid)throws Exception{
+        SQLiteOpenHelper selected=Desk.database(getContext());
+        if(!uid.isEmpty()){
+            SQLiteDatabase db=selected.getWritableDatabase();
+            if(!db.getPath().endsWith("/profile-"+uid+".sqlite"))throw new SecurityException();
+            db.beginTransaction();
+            try{
+                db.execSQL("INSERT OR IGNORE INTO meta VALUES('migration','1')");
+                LanSync.install(db);
+                LanObjects.install(db);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }
+        SQLiteOpenHelper previous=helper;
+        helper=selected;accountId=uid;
+        previous.close();
+    }
+    @PluginMethod public void workspace(PluginCall call){
+        ((MainActivity)getActivity()).readWhenUnlocked(()->accountPool.execute(()->{
+            if(!allowed(call))return;
+            try{
+                JSONObject reply=new WorkspaceClient(getContext()).request(call.getData(),this);
+                if(allowed(call))call.resolve(new JSObject(reply.toString()));
+            }catch(SecurityException denied){JSObject r=new JSObject();r.put("error","auth");call.resolve(r);}
+            catch(Exception e){call.reject("账号服务或本机资料暂不可用");}
+        }));
+    }
     private static final java.util.concurrent.ExecutorService accountPool=java.util.concurrent.Executors.newFixedThreadPool(4);
     @PluginMethod public void account(PluginCall call){
         if(!allowed(call))return;
@@ -80,9 +108,11 @@ public class KnowledgeStore extends Plugin {
     }
     private final java.util.concurrent.ExecutorService syncWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     @PluginMethod public void lan(PluginCall call){
+        if(!accountId.isEmpty()||!WorkspaceClient.database(getContext()).equals("knowledge.sqlite")){call.reject("账号资料库禁用配对同步");return;}
         if(!allowed(call))return;
         syncWorker.execute(()->{try{
             if(!allowed(call))return;
+            if(!accountId.isEmpty()){call.reject("请重新打开本机资料库");return;}
             LanSync.progress.set((label,percent)->{
                 JSObject event=new JSObject();
                 event.put("reason","progress");event.put("transfer",label);event.put("transferPercent",percent);

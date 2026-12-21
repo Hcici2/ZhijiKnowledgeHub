@@ -1,5 +1,5 @@
 <script setup>
-import AccountBook from '../frontend/src/AccountBook.vue'
+const workspace=window.zhWorkspace
 
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,sharedFilter,native } from './store.js'
@@ -65,14 +65,14 @@ const syncCoordinator=createSyncCoordinator({
     }
   }
 })
-function notifyDataChanged(kind){if(native)syncCoordinator.notifyLocalChange(kind)}
-function handleOnline(){if(native&&ready.value)syncCoordinator.notifyNetworkAvailable()}
-function handleVisibility(){if(native&&ready.value&&!document.hidden)syncCoordinator.notifyForeground()}
+function notifyDataChanged(kind){if(workspace?.uid){workspace.status='本地已保存';workspace.wake();return}if(native)syncCoordinator.notifyLocalChange(kind)}
+function handleOnline(){if(!workspace?.uid&&native&&ready.value)syncCoordinator.notifyNetworkAvailable()}
+function handleVisibility(){if(!workspace?.uid&&native&&ready.value&&!document.hidden)syncCoordinator.notifyForeground()}
 let lanListenerHandle=null
 onMounted(()=>{
   window.addEventListener('online',handleOnline)
   document.addEventListener('visibilitychange',handleVisibility)
-  if(native && typeof vault.addListener==='function'){
+  if(!workspace?.uid&&native && typeof vault.addListener==='function'){
     Promise.resolve(vault.addListener('lanTrigger',ev=>{
       if(!ready.value)return
       if(ev?.reason==='progress')return syncCoordinator.progress(ev)
@@ -156,14 +156,18 @@ async function restoreDraft(incoming) {
   }
 }
 function cancel() {
-  if (go(note.value?'阅读':'知识库') && native) void syncCoordinator.notifyDraftClosed()
+  if (go(note.value?'阅读':'知识库') && native&&!workspace?.uid) void syncCoordinator.notifyDraftClosed()
 }
 const syncPage=ref(null)
-const accountBook=ref(null)
-const accountLab=import.meta.env.VITE_ACCOUNT_LAB==='1'
-const accountBridge=data=>vault.account(data)
+if(workspace){
+  workspace.busy=()=>!ready.value||busy.value||!!draft.value||!!deskPage.value?.isEditing?.()
+  workspace.refresh=reloadNotes
+}
 function back(){
-  if(accountBook.value?.back())return true
+  if(document.querySelector('.hub-cover')){
+    document.querySelector('.hub-cover .top button')?.click()
+    return true
+  }
   if(syncPage.value?.back())return true
   if(busy.value)return true
   if(writer.value?.close())return true
@@ -185,7 +189,7 @@ onMounted(async()=>{
     }
     await restoreDraft(state.draft)
     ready.value=true
-    if(native)void syncCoordinator.trigger({reason:'startup',manual:false})
+    if(!workspace?.uid&&native)void syncCoordinator.trigger({reason:'startup',manual:false})
   }catch(e){message.value='初始化失败，旧笔记已保留。'+e.message}
 })
 onUnmounted(()=>{delete window.zhijiBack})
@@ -210,7 +214,7 @@ function save(){run(async()=>{
   if(!result)return
   read(result.note)
   if(!result.cleaned)message.value='笔记已保存，但旧草稿未能清理。请检查存储空间。'
-  if(native)void syncCoordinator.notifyDraftClosed()
+  if(workspace?.uid)workspace.wake();else if(native)void syncCoordinator.notifyDraftClosed()
 })}
 function confirmDetach(file){
   if(confirm('从笔记移除此附件？原件仍随历史版本保留。'))run(()=>persist([{...note.value,files:note.value.files.filter(f=>f.id!==file.id),updated:Date.now()}]))
@@ -246,14 +250,14 @@ function restoreFile(event){
 function submitSearch(){query.value=searchInput.value.value;searchInput.value.blur()}
 </script>
 <template>
-<AccountBook v-if="native&&ready&&accountLab" ref="accountBook" :bridge="accountBridge"/><main>
+<main>
 <header><div class="bar"><button v-if="!['知识库','任务','每日回顾','设置'].includes(page)" class="back" :disabled="busy" :aria-label="draft?'取消':'返回'" @click="back">{{draft?'取消':'‹ 返回'}}</button><div class="head-title"><h1>{{heading}}</h1><small v-if="draft && draftState">{{draftState}}</small></div><button v-if="draft" class="primary" :disabled="busy||!draft.body.trim()" @click="save">保存笔记</button>
 <button v-if="page==='知识库'" class="primary" :disabled="!ready" @click="current='';edit()">新建笔记</button>
 <button v-if="page==='阅读'" @click="edit(note)">编辑</button></div>
 <template v-if="page==='知识库'">
 <form role="search" @submit.prevent="submitSearch"><input ref="searchInput" type="search" enterkeyhint="search" placeholder="搜索笔记、分类或标签" aria-label="搜索笔记" :value="query" @input="query=$event.target.value" @compositionend="query=$event.target.value" @search="query=$event.target.value">
 <button v-if="query" type="button" aria-label="清除关键词" @click="query='';searchInput.focus()">清除</button><button>搜索</button></form>
-<div class="summary"><span aria-live="polite">{{results.length}} 条笔记</span><button :aria-expanded="filters" @click="filters=!filters">筛选与排序{{category||tag?' · 已筛选':''}}</button></div>
+<div class="summary"><span aria-live="polite">{{results.length}} 条笔记</span><button v-if="workspace" @click="workspace.open()">{{workspace.uid?workspace.status:'登录账号'}}</button><button :aria-expanded="filters" @click="filters=!filters">筛选与排序{{category||tag?' · 已筛选':''}}</button></div>
 <div v-if="filters" class="fields" :class="{paired:sharedSearches.length}">
   <label>分类<select aria-label="分类" v-model="category"><option value="">全部分类</option>
     <option v-if="category&&!categories.includes(category)" :value="category">{{category}}</option>
@@ -279,7 +283,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read" @changed="notifyDataChanged('desk')"/>
 <Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :templates="sharedTemplates" :disabled="busy"/>
 
-<SyncCenter ref="syncPage" v-if="native&&page==='设备与同步'" :coordinator="syncCoordinator" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="native&&accountLab" class="setting" @click="accountBook?.open()">账号笔记</button><button v-if="native" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
+<SyncCenter ref="syncPage" v-if="native&&page==='设备与同步'" :coordinator="syncCoordinator" @changed="reloadNotes"/><template v-if="page==='设置'"><button v-if="workspace" class="setting" @click="workspace.open()">账号与同步 · {{workspace.status}}</button><button v-if="native&&!workspace?.uid" class="setting" @click="go('设备与同步')">设备与同步 ›</button><h3>资料管理</h3><button class="setting" @click="go('分类与标签')">分类与标签 <b>›</b></button><button class="setting" @click="go('回收站')">回收站 <small>{{trash.length}} 条 ›</small></button><template v-if="native"><h3>本机访问保护</h3><button class="setting" :disabled="busy||!ready" @click="toggleLock">系统凭据应用锁 <small>{{locked?'已开启':'已关闭'}}</small></button><small>应用锁保护访问。SQLite 数据库本身未加密。</small></template><h3>备份与恢复</h3>
 <template v-if="native"><small>完整备份含笔记、回收站、历史、附件、任务、计时、每日回顾和草稿。ZIP 未加密，请保存至可信位置。</small>
 <button class="setting" :disabled="busy||!ready" @click="collectUnused">清理无引用附件</button><button class="setting" :disabled="busy||!ready" @click="documents('backup')">导出完整备份</button>
 <button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。分段加密，解压资料上限 4 GiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>

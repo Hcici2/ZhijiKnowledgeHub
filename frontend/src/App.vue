@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import AccountBook from './AccountBook.vue'
+
 
 import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
@@ -132,8 +132,7 @@ async function downloadDatabaseBackup() {
   }
 }
 
-const accountBook = ref<InstanceType<typeof AccountBook>>()
-const accountLab = import.meta.env.VITE_ACCOUNT_LAB === '1'
+const workspace = typeof window==='undefined'?null:(window as any).zhWorkspace
 const authState = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
 const password = ref('')
 const newPassword = ref('')
@@ -282,6 +281,7 @@ async function checkAuth() {
 }
 
 async function authAction(action: 'setup' | 'login' | 'logout' | 'password') {
+  if(workspace?.uid){workspace.open();return}
   if (authBusy.value) return
   const discardDrafts = action === 'logout' && hasUnsavedDrafts()
   if (discardDrafts && !window.confirm(
@@ -3629,6 +3629,10 @@ function isSyncDraftProtected(): boolean {
   return false
 }
 
+if(workspace){
+  workspace.busy=()=>authState.value!=='ready'||isSyncDraftProtected()||captureBusy.value||attachmentUploadBusy.value
+  workspace.refresh=applySilentSyncRefresh
+}
 async function applySilentSyncRefresh() {
   if (authState.value !== 'ready' || isSyncDraftProtected()) return
   const prevWindowScrollY = typeof window !== 'undefined' ? window.scrollY : 0
@@ -3703,7 +3707,7 @@ watch(authState, (auth, _, onCleanup) => {
       if (!response.ok) throw new Error()
       const health = await response.json()
       if (cancelled) return
-      syncIntegratedAvailable.value = health.sync_integrated === true
+      syncIntegratedAvailable.value = !workspace?.uid && health.sync_integrated === true
       syncLabAvailable.value = health.sync_lab === true
       if (syncIntegratedAvailable.value) syncWatcher.start(retry !== undefined)
     } catch {
@@ -3773,7 +3777,8 @@ onUnmounted(() => {
         <p role="alert">无法连接本地服务，请重新启动知己后重试。</p>
         <button class="submit-button" @click="checkAuth">重试</button>
       </template>
-      <form v-else @submit.prevent="authAction(authState === 'setup' ? 'setup' : 'login')">
+      <button v-if="workspace&&!workspace.uid" type="button" class="search-clear" @click="workspace.open()">登录同步账号</button>
+      <form v-if="authState==='login'||authState==='setup'" @submit.prevent="authAction(authState === 'setup' ? 'setup' : 'login')">
         <label>
           密码
           <input v-model="password" type="password" required maxlength="128"
@@ -3792,7 +3797,7 @@ onUnmounted(() => {
     </section>
   </main>
   <div v-else class="app-shell" :inert="loggingOut" :class="{ 'compact-records': listDensity === 'compact', 'sidebar-collapsed': sidebarCollapsed, 'core-reading': coreSplit }">
-    <AccountBook v-if="accountLab" ref="accountBook" />
+
     <!-- 左侧导航栏 -->
     <aside id="workspace-navigation" class="sidebar">
       <div class="brand">
@@ -3821,13 +3826,13 @@ onUnmounted(() => {
         <span>{{ view.label }}</span>
       </button>
       </template>
-      <button v-if="accountLab" class="nav-item" @click="accountBook?.open()">账号笔记</button>
+      <button v-if="workspace" class="nav-item" @click="workspace.open()">{{workspace.uid?workspace.name+' · '+workspace.status:'登录账号'}}</button>
       <button class="rail-account" type="button" popovertarget="rail-account-menu" aria-label="账户菜单">账户</button>
       <div id="rail-account-menu" class="rail-account-menu" popover @click="($event.currentTarget as HTMLElement).hidePopover()">
           <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
             {{ changingPassword ? '取消修改' : '修改密码' }}
           </button>
-          <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">退出登录</button>
+          <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">{{workspace?.uid?'账号与同步':'退出登录'}}</button>
       </div>
     </aside>
 
@@ -3849,7 +3854,7 @@ onUnmounted(() => {
             <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
             {{ changingPassword ? '取消修改' : '修改密码' }}
           </button>
-          <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">退出登录</button>
+          <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">{{workspace?.uid?'账号与同步':'退出登录'}}</button>
           </div>
         </div>
       </header></div>
@@ -4022,7 +4027,7 @@ onUnmounted(() => {
           </div>
           </section>
           <section class="settings-section" v-show="settingsGroup === '账户与安全'">
-            <h2>账户与安全</h2><button type="button" class="search-clear" @click="resetAuthForm(); changingPassword = !changingPassword">{{ changingPassword ? '取消修改密码' : '更改登录密码' }}</button>
+            <h2>账户与安全</h2><button type="button" v-if="!workspace?.uid" class="search-clear" @click="resetAuthForm(); changingPassword = !changingPassword">{{ changingPassword ? '取消修改密码' : '更改登录密码' }}</button>
           </section></div>
         </section>
 

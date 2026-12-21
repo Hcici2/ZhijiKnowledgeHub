@@ -12,7 +12,7 @@ import java.io.IOException;
 
 final class Desk {
     static SQLiteOpenHelper database(Context ctx) {
-        return new SQLiteOpenHelper(ctx,"knowledge.sqlite",null,3) {
+        return new SQLiteOpenHelper(ctx,WorkspaceClient.database(ctx),null,3) {
             public void onCreate(SQLiteDatabase db) {
                 db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, document TEXT NOT NULL)");
                 Vault.upgrade(db);

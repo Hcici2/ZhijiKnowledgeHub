@@ -80,7 +80,8 @@ final class LanSync {
         }
     }
     static JSONObject projection(JSONObject note)throws Exception{
-        JSONObject d=new JSONObject();for(String k:new String[]{"id","title","body","category","tags","created","updated","deleted"})d.put(k,note.get(k));d.put("files",note.has("files")?note.getJSONArray("files"):new JSONArray());return d;
+        JSONObject d=new JSONObject();for(String k:new String[]{"id","title","body","category","tags","created","updated","deleted"})d.put(k,note.get(k));for(String k:new String[]{"pinned","noteDate","sourceType","summary"})if(note.has(k))d.put(k,note.get(k));
+        d.put("files",note.has("files")?note.getJSONArray("files"):new JSONArray());return d;
     }
     static JSONObject prepare(SQLiteDatabase db)throws Exception{
         JSONObject req=new JSONObject().put("protocol",1).put("checkpoint",Long.parseLong(get(db,"checkpoint","0")));
@@ -172,6 +173,8 @@ final class LanSync {
         }finally{c.disconnect();}
     }
     static JSONObject rpc(SharedPreferences pref,String path,JSONObject body)throws Exception{
+        WorkspaceClient account=WorkspaceClient.transfer.get();
+        if(account!=null)return account.rpc(path,body);
         return request(pref.getString("host",""),pref.getInt("port",0),pref.getString("pin",""),path,LanCredentials.token(pref),body);
     }
     static boolean hasMissingBlobsOnLocal(SQLiteDatabase db,JSONObject doc)throws Exception{
