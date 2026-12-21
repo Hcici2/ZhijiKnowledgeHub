@@ -66,7 +66,7 @@ def serve():
     import winsound
     with lock('service.lock'):
         os.environ['ZHIJI_NATIVE_SOUND']='1'
-        from main import app,get_db
+        from main import app,get_db,workspaces
         from timer import stamp
         token=secrets.token_hex(24)
         stop=RUNTIME/('stop-'+token)
@@ -77,14 +77,18 @@ def serve():
             async def watch():
                 with get_db() as db:
                     last=db.execute('SELECT coalesce(max(id),0) FROM timer_event').fetchone()[0]
+                cursors={get_db:last}
                 while not server.should_exit:
                     if stop.exists():
                         server.should_exit=True
                         return
-                    with get_db() as db:
+                    active=workspaces.current if workspaces else None
+                    source=active[1].get_db if active else get_db
+                    with source() as db:
+                        last=cursors.get(source,0)
                         notices=db.execute("SELECT id,effective,written FROM timer_event WHERE id>? AND kind IN ('due','reminder') ORDER BY id",(last,)).fetchall()
                     for notice in notices:
-                        last=notice['id']
+                        cursors[source]=notice['id']
                         # Old deadlines remain visible in history; avoid a burst of stale sounds on wake.
                         if 0<=stamp()-notice['effective']<=5:
                             try:
@@ -111,7 +115,7 @@ def launch(command,headless):
         if command=='stop':
             if token:
                 (RUNTIME/('stop-'+token)).touch()
-                for _ in range(80):
+                for _ in range(250 if sandbox else 80):
                     if not STATE.exists(): return
                     time.sleep(.1)
                 raise RuntimeError('服务尚未正常退出，请检查日志。')
@@ -142,7 +146,17 @@ if __name__=='__main__':
         if args.command=='probe':
             import sqlite3
             from contextlib import closing
-            with closing(sqlite3.connect((PROFILE/'data/zhiji.db').as_uri()+'?mode=ro',uri=True)) as db:
+            target=PROFILE/'data/zhiji.db'
+            session=PROFILE/'data/account-v3/session.sqlite'
+            if sandbox and (BUNDLE/'preview-backend/account-endpoint.json').exists() and session.exists():
+                import uuid
+                from service import _dpapi
+                with closing(sqlite3.connect(session.as_uri()+'?mode=ro',uri=True)) as identity:
+                    row=identity.execute('SELECT data FROM identity').fetchone()
+                    if row:
+                        account=uuid.UUID(json.loads(_dpapi(row[0],protect=False))['uid'])
+                        target=session.parent/str(account)/'zhiji.db'
+            with closing(sqlite3.connect(target.as_uri()+'?mode=ro',uri=True)) as db:
                 sys.exit(3 if db.execute('SELECT 1 FROM timer_run WHERE end IS NULL LIMIT 1').fetchone() else 0)
         if args.command=='serve': serve()
         else: launch(args.command,args.headless)
