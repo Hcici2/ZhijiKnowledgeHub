@@ -77,18 +77,19 @@ def serve():
             async def watch():
                 with get_db() as db:
                     last=db.execute('SELECT coalesce(max(id),0) FROM timer_event').fetchone()[0]
-                cursors={get_db:last}
+                cursors={None:last}
                 while not server.should_exit:
                     if stop.exists():
                         server.should_exit=True
                         return
                     active=workspaces.current if workspaces else None
                     source=active[1].get_db if active else get_db
+                    key=active[1].DATA_DIR if active else None
                     with source() as db:
-                        last=cursors.get(source,0)
+                        last=cursors.get(key,0)
                         notices=db.execute("SELECT id,effective,written FROM timer_event WHERE id>? AND kind IN ('due','reminder') ORDER BY id",(last,)).fetchall()
                     for notice in notices:
-                        cursors[source]=notice['id']
+                        cursors[key]=notice['id']
                         # Old deadlines remain visible in history; avoid a burst of stale sounds on wake.
                         if 0<=stamp()-notice['effective']<=5:
                             try:
@@ -150,6 +151,7 @@ if __name__=='__main__':
             session=PROFILE/'data/account-v3/session.sqlite'
             if sandbox and (BUNDLE/'preview-backend/account-endpoint.json').exists() and session.exists():
                 import uuid
+                sys.path.insert(0,str(BUNDLE/'sync_lab'))
                 from service import _dpapi
                 with closing(sqlite3.connect(session.as_uri()+'?mode=ro',uri=True)) as identity:
                     row=identity.execute('SELECT data FROM identity').fetchone()
