@@ -94,7 +94,7 @@ class Route:
         self.hub=hub
     async def __call__(self,scope,receive,send):
         path=scope.get('path','')
-        if scope['type']=='http' and path.startswith('/api/') and path not in ('/api/workspace','/api/health'):
+        if scope['type']=='http' and path.startswith('/api/') and path not in ('/api/workspace','/api/health','/api/desktop/status'):
             req=Request(scope)
             ticket=req.cookies.get('zh_workspace')
             claimed=req.headers.get('x-zhiji-ticket')
