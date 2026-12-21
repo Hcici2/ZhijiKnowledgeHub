@@ -40,7 +40,7 @@ final class LanCredentials {
         return generator.generateKey();
     }
 
-    private static String open(String binding,String sealed)throws Locked {
+    static String open(String binding,String sealed)throws Locked {
         try {
             byte[] bytes=Base64.decode(sealed,Base64.NO_WRAP);
             if(bytes.length<=IV_BYTES+TAG_BITS/8)throw new Locked();
@@ -51,7 +51,7 @@ final class LanCredentials {
         } catch(Exception unavailable){throw new Locked();}
     }
 
-    private static String seal(String binding,String clear,boolean create)throws Locked {
+    static String seal(String binding,String clear,boolean create)throws Locked {
         try {
             if(clear.isEmpty())throw new Locked();
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");

@@ -1,5 +1,7 @@
 
 <script setup lang="ts">
+import AccountBook from './AccountBook.vue'
+
 import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
 import TimerStats from "./components/TimerStats.vue"
@@ -130,6 +132,8 @@ async function downloadDatabaseBackup() {
   }
 }
 
+const accountBook = ref<InstanceType<typeof AccountBook>>()
+const accountLab = import.meta.env.VITE_ACCOUNT_LAB === '1'
 const authState = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
 const password = ref('')
 const newPassword = ref('')
@@ -3788,6 +3792,7 @@ onUnmounted(() => {
     </section>
   </main>
   <div v-else class="app-shell" :inert="loggingOut" :class="{ 'compact-records': listDensity === 'compact', 'sidebar-collapsed': sidebarCollapsed, 'core-reading': coreSplit }">
+    <AccountBook v-if="accountLab" ref="accountBook" />
     <!-- 左侧导航栏 -->
     <aside id="workspace-navigation" class="sidebar">
       <div class="brand">
@@ -3816,6 +3821,7 @@ onUnmounted(() => {
         <span>{{ view.label }}</span>
       </button>
       </template>
+      <button v-if="accountLab" class="nav-item" @click="accountBook?.open()">账号笔记</button>
       <button class="rail-account" type="button" popovertarget="rail-account-menu" aria-label="账户菜单">账户</button>
       <div id="rail-account-menu" class="rail-account-menu" popover @click="($event.currentTarget as HTMLElement).hidePopover()">
           <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">

@@ -17,7 +17,7 @@ from pip._vendor.packaging.requirements import Requirement
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 
-BACKEND = ('main', 'timer', 'local_auth', 'attachments', 'record_export', 'excel_export', 'sync_runtime', 'qr_local')
+BACKEND = ('main', 'timer', 'local_auth', 'attachments', 'record_export', 'excel_export', 'sync_runtime', 'qr_local', 'account_client')
 SYNC = ('blobs', 'conflicts', 'discover', 'journal', 'native_rows', 'objects', 'service')
 
 
@@ -107,6 +107,9 @@ def build(output, version, certificate, isolated_only):
                     if src.is_file() and dst not in written:
                         z.write(src,dst)
                         written.add(dst)
+            if isolated_only and os.environ.get('ZHIJI_ACCOUNT_CONFIG'):
+                config=json.loads(Path(os.environ['ZHIJI_ACCOUNT_CONFIG']).read_text())
+                z.writestr('preview-backend/account-endpoint.json',json.dumps({k:config[k] for k in ('host','port','ca','pin')}))
             for name in BACKEND:
                 z.write(ROOT/'preview-backend'/(name+'.py'),'preview-backend/'+name+'.py')
             for name in modules:

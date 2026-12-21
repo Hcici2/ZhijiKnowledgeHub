@@ -139,6 +139,15 @@ DB_PATH = DATA_DIR / "zhiji.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 auth_router, require_session = build_auth(DATA_DIR)
 app.include_router(auth_router)
+
+@app.post("/api/account", dependencies=[Depends(require_session)])
+def account_request(payload: dict):
+    try:
+        from account_client import run
+        return run(DATA_DIR, payload)
+    except Exception:
+        return {"error":"unavailable"}
+
 try:
     from sync_runtime import SyncRuntime, create_sync_router
     sync_runtime = SyncRuntime(DATA_DIR, DB_PATH)

@@ -20,6 +20,16 @@ import java.util.*;
 @CapacitorPlugin(name="KnowledgeStore")
 public class KnowledgeStore extends Plugin {
     private SQLiteOpenHelper helper;
+    private static final java.util.concurrent.ExecutorService accountPool=java.util.concurrent.Executors.newFixedThreadPool(4);
+    @PluginMethod public void account(PluginCall call){
+        if(!allowed(call))return;
+        accountPool.execute(()->{
+            try{
+                JSONObject result=AccountClient.run(getContext(),call.getData());
+                if(allowed(call))call.resolve(new JSObject(result.toString()));
+            }catch(Exception e){call.reject("账号服务或本机资料不可用");}
+        });
+    }
     private android.net.ConnectivityManager.NetworkCallback netCallback;
     @Override public void load() {
         helper=Desk.database(getContext());
