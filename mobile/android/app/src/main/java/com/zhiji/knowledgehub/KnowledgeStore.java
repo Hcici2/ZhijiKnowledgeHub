@@ -325,7 +325,7 @@ public class KnowledgeStore extends Plugin {
         if(!allowed(call))return;
         String op=call.getString("op");
         boolean save="backup".equals(op)||"saveFile".equals(op);
-        if(!save && !"restore".equals(op) && !"attach".equals(op)){call.reject("不支持的操作");return;}
+        if(!save && !"restore".equals(op) && !"attach".equals(op) && !("loose".equals(op)&&!accountId.isEmpty())){call.reject("不支持的操作");return;}
         Intent intent=new Intent(save?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
         boolean encrypted=!call.getString("password","").isEmpty();
         intent.setType("backup".equals(op)&&!encrypted?"application/zip":"*/*");
@@ -373,7 +373,9 @@ public class KnowledgeStore extends Plugin {
                                 db.execSQL("INSERT OR REPLACE INTO meta VALUES('recoveredDraft',?)",new Object[]{recovered});
                             }
                         }else{
-                            String id=call.getString("id"),old=Vault.previous(db,id);
+                            boolean loose="loose".equals(op);
+                            if(loose&&(accountId.isEmpty()||!accountId.equals(call.getString("uid"))))throw new IOException("账号已切换");
+                            String id=call.getString("id"),old=loose?"{}":Vault.previous(db,id);
                             if(old==null)throw new IOException("请先保存笔记");
                             String name="附件";
                             try(Cursor c=getContext().getContentResolver().query(uri,new String[]{"_display_name"},null,null,null)){
@@ -383,9 +385,15 @@ public class KnowledgeStore extends Plugin {
                             JSONArray files=n.optJSONArray("files");if(files==null)files=new JSONArray();
                             String hash=Vault.ingest(db,in);
                             files.put(new JSONObject().put("hash",hash).put("name",name).put("id",UUID.randomUUID().toString()));
+                            if(loose){
+                                if(name.length()>255||name.isEmpty()||name.contains("/")||name.contains("\\")||name.contains(":"))throw new IOException("请更换文件名");
+                                LanObjects.saveLoose(db,new JSONObject().put("id",files.getJSONObject(0).getString("id")).put("kind","file")
+                                    .put("document",n.put("files",files)).put("deleted",false).put("linked",false));
+                            }else{
                             Vault.remember(db,id,old);
                             n.put("files",files).put("updated",System.currentTimeMillis());
                             db.execSQL("UPDATE notes SET document=? WHERE id=?",new Object[]{n.toString(),id});
+                            }
                         }
                     }
                     db.setTransactionSuccessful();

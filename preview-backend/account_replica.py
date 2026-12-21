@@ -1,5 +1,5 @@
 """Record-level Windows outbox. Journal rows are immutable; never hold a DB lock across HTTPS."""
-import json, threading
+import json, threading, shutil, uuid, os
 import blobs, journal, native_rows, objects
 
 def setup(path):
@@ -34,6 +34,65 @@ def setup(path):
             db.execute("INSERT INTO account_schema VALUES(1)")
         if db.execute("SELECT version FROM account_schema").fetchone()[0]!=1:raise ValueError()
 
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='account_media'").fetchone():
+            db.execute("CREATE TABLE account_media(version INTEGER)")
+            db.execute("INSERT INTO account_media VALUES(1)")
+            db.execute("INSERT INTO sync_native_queue(tab,local,removed) SELECT 'attachments',id,0 FROM attachments WHERE record_id IS NULL")
+
+def drain(root,db):
+    from attachments import stored_file
+    for key, in db.execute("SELECT DISTINCT local FROM sync_native_queue WHERE tab='attachments'").fetchall():
+        row=db.execute("SELECT * FROM attachments WHERE id=?",(key,)).fetchone()
+        uid=str(uuid.UUID(key))
+        head=db.execute("SELECT seq,doc FROM sync_obj WHERE kind='file' AND uid=? ORDER BY seq DESC LIMIT 1",(uid,)).fetchone()
+        old=json.loads(head['doc']) if head else None
+        if not row or row['record_id'] is not None:
+            if not old:continue
+            doc=dict(old,linked=bool(row),deleted=not row)
+        else:
+            directory=native_rows.originals(root,db)
+            path=stored_file(directory,row).resolve(strict=True)
+            if path.parent!=directory or path.stat().st_size!=row['size']:raise ValueError('attachment size')
+            h=blobs.ingest(root,path)
+            db.execute("INSERT OR IGNORE INTO attachment_checks VALUES(?,?)",(key,h))
+            if db.execute("SELECT sha256 FROM attachment_checks WHERE id=?",(key,)).fetchone()[0]!=h:raise ValueError('attachment digest')
+            file=dict(id=uid,hash=h,name=row['name'])
+            doc=dict(id=uid,kind='file',document=dict(files=[file]),deleted=bool(row['trashed_at']),linked=False)
+        if old!=doc:
+            objects.commit(db,'windows',dict(op=journal.guid(),base=head['seq'] if head else 0,doc=doc),native=False)
+    native_rows.drain(root,db)
+
+def project_media(db,d):
+    if d.get('linked'):return
+    from pathlib import Path
+    root=Path(db.execute('PRAGMA database_list').fetchone()[2]).parent
+    f=d['document']['files'][0]
+    key=uuid.UUID(d['id']).hex
+    if uuid.UUID(f['id']).hex!=key:raise ValueError()
+    src=blobs.verified(root,f['hash'])
+    blobs.verify_contents(src,f['hash'])
+    directory=native_rows.originals(root,db)
+    directory.mkdir(exist_ok=True,parents=True)
+    row=db.execute('SELECT * FROM attachments WHERE id=?',(key,)).fetchone()
+    from attachments import stored_file
+    dest=stored_file(directory,row) if row else directory/key
+    if dest.resolve().parent!=directory or dest.is_symlink():raise ValueError()
+    if dest.exists():blobs.verify_contents(dest,f['hash'])
+    else:
+        tmp=directory/('incoming-'+journal.guid())
+        try:
+            shutil.copyfile(src,tmp)
+            blobs.verify_contents(tmp,f['hash'])
+            os.replace(tmp,dest)
+        finally:tmp.unlink(missing_ok=True)
+    if row and row['record_id'] is not None:return
+    db.execute('INSERT INTO sync_guard VALUES(1)')
+    try:
+        db.execute('INSERT OR IGNORE INTO attachments(id,name,size) VALUES(?,?,?)',(key,f['name'],src.stat().st_size))
+        db.execute("UPDATE attachments SET trashed_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id=?",(bool(d.get('deleted')),key))
+        db.execute('INSERT OR IGNORE INTO attachment_checks VALUES(?,?)',(key,f['hash']))
+    finally:db.execute('DELETE FROM sync_guard')
+
 def positions(db):
     p=dict(db.execute("SELECT stream,pos FROM account_cursor"))
     return dict(checkpoint=p['exchange'],objects=p['objects'])
@@ -61,7 +120,8 @@ def project(db,stream,item,device):
         owner='windows' if item['owner']==device else item['owner']
         db.execute('INSERT INTO sync_obj(uid,kind,doc,owner) VALUES(?,?,?,?)',
                    (d['id'],d['kind'],json.dumps(d,ensure_ascii=False),owner))
-        native_rows.project_object(db,d)
+        if d['kind']=='file':project_media(db,d)
+        else:native_rows.project_object(db,d)
 
 def receive(db,stream,req,result,device):
     sent=req.get('push')
@@ -127,13 +187,13 @@ class Replica:
             for stream in ['exchange','objects']:
                 for _ in range(200):
                     with journal.transaction(self.path) as db:
-                        native_rows.drain(root,db)
+                        drain(root,db)
                         req=prepare(db,stream)
                     if 'push' in req:transfer(root,req['push']['doc'],rpc,True)
                     answer=rpc(stream,req)
                     for item in answer['changes']:transfer(root,item['doc'],rpc,False)
                     with journal.transaction(self.path) as db:
-                        native_rows.drain(root,db)
+                        drain(root,db)
                         count+=receive(db,stream,req,answer,device)
                     if not answer['more'] and 'push' not in req:break
             conflicts=rpc('conflicts',{})['items']

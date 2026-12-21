@@ -10,7 +10,7 @@ def install(db):
 
 def commit(db,device,p,*,native=True,adjudicated=False):
     uid=str(uuid.UUID(p["doc"]["id"]));op=str(uuid.UUID(p["op"]));d=p["doc"];kind=d["kind"]
-    if kind not in KINDS:raise ValueError("实体类型无效")
+    if kind not in KINDS and not (kind=="file" and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hub_version','account_schema')").fetchone()):raise ValueError("实体类型无效")
     fingerprint=hashlib.sha256(json.dumps(p,sort_keys=True).encode()).hexdigest()
     old=db.execute("SELECT device,digest,answer FROM sync_obj_receipts WHERE op=?",(op,)).fetchone()
     if old:

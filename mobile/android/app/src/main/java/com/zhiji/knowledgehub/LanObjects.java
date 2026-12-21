@@ -106,6 +106,20 @@ final class LanObjects {
         }
         throw new IOException("已保存本批进度，请继续同步");
     }
+    static void saveLoose(SQLiteDatabase db,JSONObject doc)throws Exception{
+        String id=java.util.UUID.fromString(doc.getString("id")).toString();
+        JSONObject data=doc.getJSONObject("document");
+        Vault.checkFiles(db,data);
+        JSONArray files=data.getJSONArray("files");
+        if(!"file".equals(doc.getString("kind"))||files.length()!=1||!id.equals(files.getJSONObject(0).getString("id")))throw new IOException("附件标识异常");
+        String existing=LanSync.get(db,"shared/"+id,"");
+        if(!existing.isEmpty()){
+            if(!existing.equals(doc.toString()))throw new IOException("同一附件存在不同状态，请先同步");
+            return;
+        }
+        LanSync.set(db,"shared/"+id,doc.toString());
+        db.execSQL("INSERT INTO obj_queue(op,uid,base,source,doc) VALUES(?,?,0,'desk',?)",new Object[]{java.util.UUID.randomUUID().toString(),id,doc.toString()});
+    }
     static JSONArray shared(SQLiteDatabase db)throws Exception{
         JSONArray out=new JSONArray();
         try(Cursor t=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_meta'",null)){

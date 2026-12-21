@@ -26,6 +26,23 @@ class ReplicaTests(unittest.TestCase):
                     return replica.exchange(s['device'],lambda route,data:service.handle('/'+route,s['token'],dict(data,protocol=1)))
                 clients.append((mod,sync))
             (a,left),(b,right)=clients
+            import hashlib
+            original=secrets.token_bytes(350001)
+            key='a'*32
+            with a.get_db() as db:
+                folder=a.DATA_DIR/'attachments'
+                folder.mkdir(exist_ok=True)
+                (folder/key).write_bytes(original)
+                db.execute("INSERT INTO attachments(id,name,size) VALUES(?,?,?)",(key,'阅读.pdf',len(original)))
+            left();right()
+            self.assertEqual((b.DATA_DIR/'attachments'/key).read_bytes(),original)
+            with a.get_db() as db:db.execute('UPDATE attachments SET trashed_at=CURRENT_TIMESTAMP')
+            left();right()
+            with b.get_db() as db:
+                self.assertTrue(db.execute('SELECT trashed_at FROM attachments').fetchone()[0])
+                db.execute('UPDATE attachments SET trashed_at=NULL')
+            right();left()
+            with a.get_db() as db:self.assertIsNone(db.execute('SELECT trashed_at FROM attachments').fetchone()[0])
             a.create_record(a.RecordCreate(title='A',content='test'))
             left();right()
             with b.get_db() as db:

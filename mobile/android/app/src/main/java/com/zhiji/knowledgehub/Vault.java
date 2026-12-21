@@ -95,6 +95,11 @@ final class Vault {
                 if(files!=null)for(int i=0;i<files.length();i++)refs.add(files.getJSONObject(i).getString("hash"));
             }
         }
+        JSONArray standalone=LanObjects.shared(db);
+        for(int i=0;i<standalone.length();i++){
+            JSONObject d=standalone.getJSONObject(i);
+            if("file".equals(d.optString("kind")))refs.add(d.getJSONObject("document").getJSONArray("files").getJSONObject(0).getString("hash"));
+        }
         try(Cursor c=db.rawQuery("SELECT DISTINCT hash FROM media",null)){while(c.moveToNext())if(!refs.contains(c.getString(0)))unused.add(c.getString(0));}
         for(String hash:unused)db.delete("media","hash=?",new String[]{hash});
         return unused.size();
@@ -145,6 +150,13 @@ final class Vault {
     private static void manifest(SQLiteDatabase db,OutputStream bytes,String draft)throws Exception{
         try(JsonWriter out=new JsonWriter(new BufferedWriter(new OutputStreamWriter(bytes,StandardCharsets.UTF_8)))){
             out.beginObject().name("format").value("zhiji-vault").name("schema").value(3);
+            out.name("loose").beginArray();
+            JSONArray standalone=LanObjects.shared(db);
+            for(int i=0;i<standalone.length();i++){
+                JSONObject d=standalone.getJSONObject(i);
+                if("file".equals(d.optString("kind"))){checkFiles(db,d.getJSONObject("document"));jsonValue(out,d);}
+            }
+            out.endArray();
             out.name("desk").beginArray();
             try(Cursor c=db.rawQuery("SELECT doc FROM desk ORDER BY rowid",null)){
                 while(c.moveToNext())jsonValue(out,new JSONObject(c.getString(0)));
@@ -246,6 +258,11 @@ final class Vault {
         }
         if(budget[0]>ARCHIVE_LIMIT)throw new IOException("备份累计大小超限");
         if(!complete||manifest==null||!"zhiji-vault".equals(manifest.getString("format"))||(manifest.getInt("schema")<2||manifest.getInt("schema")>3))throw new IOException("不支持的备份");
+        JSONArray standalone=manifest.optJSONArray("loose");
+        if(standalone!=null&&standalone.length()>0){
+            if(!db.getPath().contains("/profile-"))throw new IOException("独立附件请在原账号恢复");
+            for(int i=0;i<standalone.length();i++)LanObjects.saveLoose(db,standalone.getJSONObject(i));
+        }
         JSONArray notes=manifest.getJSONArray("notes");
         Set<String> ids=new HashSet<>();
         for(int i=0;i<notes.length();i++){
