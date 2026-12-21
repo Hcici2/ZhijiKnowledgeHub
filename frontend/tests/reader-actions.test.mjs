@@ -9,7 +9,7 @@ function load(file, props = {}, emit = () => {}) {
   const { descriptor } = parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'test', genDefaultAs: 'component' }).content
   const code = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
-  const component = new Function('require', 'exports', code.replace('import.meta.env.DEV', 'true') + '\nreturn component')(
+  const component = new Function('require', 'exports', code.replace('import.meta.env.DEV', 'true').replace('import.meta.env.VITE_ACCOUNT_LAB', 'undefined') + '\nreturn component')(
     name => name === 'vue'
       ? { ...vue, onMounted() {}, onUnmounted() {} }
       : name === './syncWatcher'

@@ -1,4 +1,13 @@
-# 当前交接 · ZH-DEVICE-001
+# 当前交接 · ZH-CORE-002
+
+## 账号笔记独立内测
+
+- 从 99fcf77 继续，服务 6690ff5、双端构建源码 8b77af5。当前 Windows 0.3.5 candidate-offline、Android 0.1.10-test (11)。本机输出目录 ZH-CORE-002 含加密测试凭据及备份，禁止打包外传。
+- 仅合成账号笔记，独立 SQLite；原知识库和局域网同步不参与。服务用 cloud/server.py <隔离目录> init <私网IPv4>（仅新环境），show / serve 复用同一目录。沿用 sync_lab 与现有构建依赖。VITE_ACCOUNT_LAB=1，Windows isolated-only 设置 ZHIJI_ACCOUNT_CONFIG 指向 endpoint.json，Android debug 设置 ZH_ACCOUNT_ASSETS 指向仅含 account-endpoint.json 的目录。勿放入服务端凭据。
+- 实机 WebView2 和 M2012K11AC 同网 TLS。A 初次拉取、双向 6 次编辑、冲突另存、切换 B、服务停止时离线保存重载、服务恢复补发、两端冷启动通过。终态两端笔记相同，服务端标题正文一致，4 条，检查点 11，待发 0。旧测试库 21 条摘要未变。自动测试 Windows 与共享 45、移动 34、同步 45、桌面同步 8、账号服务 1 通过。
+- 下一步优先验证换网络与凭据过期，扩展独立账号资料的导出备份、容量及限流。账号空间仅文本，整份本机状态保存，尚无长期大库指标、完整端到端加密、外网或后台可靠性承诺。禁止将本机试验服务直接暴露到公网。回退时关闭试验服务和候选窗口，保留独立目录与手机数据，不卸载或降级。原正式安装不变。
+
+## ZH-DEVICE-001 历史基线
 
 仅本页记录当前进度。接手时先核实分支、工作区与上游。实际 HEAD 以 Git 为准，远端不可达时保留本地检查点。
 
