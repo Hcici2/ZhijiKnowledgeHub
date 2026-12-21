@@ -34,7 +34,8 @@ def backup(source,dest):
         catalog=Hub(tmp)
         with journal.transaction(catalog.db) as target:
             target.executemany('INSERT INTO users VALUES(?,?,?,?)',rows)
-            target.executemany('INSERT INTO installs VALUES(?,?,?)',db.execute('SELECT uid,proof,device FROM installs'))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='installs'").fetchone():
+                target.executemany('INSERT INTO installs VALUES(?,?,?)',db.execute('SELECT uid,proof,device FROM installs'))
         for _,uid,_,_ in rows:
             if (source/uid).resolve()!=source/uid:raise ValueError('redirect')
             copy(source/uid,tmp/uid)
@@ -75,13 +76,31 @@ def restore(source,dest,host,port):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['backup','restore','serve','configure'])
+    parser.add_argument('action',choices=['backup','restore','serve','configure','supervise'])
     parser.add_argument('root',type=Path)
     parser.add_argument('dest',type=Path,nargs='?')
     parser.add_argument('--host',default='127.0.0.1')
     parser.add_argument('--port',type=int,default=38469)
     a=parser.parse_args()
     root=a.root.resolve(strict=True)
+    if a.action=='supervise':
+        import subprocess,time
+        with closing(sqlite3.connect(root/'supervisor.lock',timeout=0)) as guard:
+            guard.execute('BEGIN EXCLUSIVE')
+            delay=1
+            while True:
+                before=time.monotonic()
+                proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve()),'serve',str(root)])
+                try:
+                    if proc.wait()==0:return
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                if time.monotonic()-before>60:delay=1
+                print('Service unavailable, retry in',delay,flush=True)
+                time.sleep(delay)
+                delay=min(60,delay*2)
     if a.action=='backup':print('profiles:',backup(root,a.dest))
     elif a.action=='restore':print('profiles:',restore(root,a.dest,a.host,a.port))
     else:

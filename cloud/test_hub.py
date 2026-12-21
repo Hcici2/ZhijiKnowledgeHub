@@ -64,6 +64,31 @@ class HubTests(unittest.TestCase):
             self.assertFalse((outer/'bad').exists())
             self.assertEqual(self.login('a','Android')['uid'],self.w['uid'])
 
+    def test_merge_preserves_metadata(self):
+        d=dict(id=journal.guid(),body='v1',category='c',title='t',tags='tag',files=[],created=10000,updated=10000,deleted=0,pinned=1,sourceType='网站')
+        def push(s,doc):
+            return self.rpc(s,'exchange',checkpoint=0,push=dict(op=journal.guid(),base=0,doc=doc))['receipt']
+        v=push(self.w,d)['seq']
+        conflict=push(self.m,dict(d,body='phone'))
+        self.assertTrue(conflict['conflict'])
+        with self.assertRaises(ValueError):
+            self.rpc(self.m,'conflicts',id=conflict['op'],version=v-1,choice='merge',text='wrong')
+        self.rpc(self.w,'conflicts',id=conflict['op'],version=v,choice='merge',text='both')
+        doc=self.rpc(self.m,'exchange',checkpoint=v)['changes'][0]['doc']
+        self.assertEqual((doc['body'],doc['pinned'],doc['sourceType']),('both',1,'网站'))
+
+    def test_executor_and_duplicate_intervals(self):
+        def send(c,d,base=0):
+            return self.rpc(c,'objects',checkpoint=0,push=dict(doc=d,base=base,op=journal.guid()))['receipt']
+        timer=dict(id=journal.guid(),kind='active',intervals=[])
+        v=send(self.w,timer)['seq']
+        self.assertTrue(send(self.m,timer,v)['conflict'])
+        self.assertTrue(send(self.m,dict(timer,id=journal.guid()))['conflict'])
+        span=dict(id=journal.guid(),start=100,end=200,work=True)
+        with self.assertRaises(ValueError):send(self.w,dict(timer,kind='run',intervals=[span,span]),v)
+        self.assertFalse(send(self.w,dict(timer,kind='run',intervals=[span]),v)['conflict'])
+        self.assertTrue(send(self.m,dict(id=journal.guid(),kind='run',intervals=[span]))['conflict'])
+
     def test_objects_and_resume(self):
         raw=b'x'*90000
         h=hashlib.sha256(raw).hexdigest()

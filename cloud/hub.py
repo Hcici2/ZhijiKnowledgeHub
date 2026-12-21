@@ -18,6 +18,10 @@ class Hub(Accounts):
             k=(peer,login)
             q=self.rates.setdefault(k,collections.deque())
             while q and q[0]<now-60:q.popleft()
+            if len(self.rates)>2048:
+                self.rates={k:v for k,v in self.rates.items() if v and v[-1]>=now-60}
+                if len(self.rates)>2048:return False
+                self.rates[k]=q
             if len(q)>=(12 if login else 6000):return False
             q.append(now)
             return True
@@ -98,6 +102,7 @@ class Hub(Accounts):
             if path=='/exchange':
                 push=r.get('push')
                 if push:
+                    if type(push['base'])!=int or push['base']<0:raise ValueError()
                     d=push['doc']
                     if len(d['body'])>10000 or len(d['title'])>200:raise ValueError()
                 result=journal.exchange(db,device,r)
@@ -107,6 +112,14 @@ class Hub(Accounts):
                 for item in result['changes']:
                     item['doc'].update(json.loads(db.execute('SELECT extra FROM sync_changes WHERE seq=?',(item['seq'],)).fetchone()[0]))
             elif path=='/objects':
+                push=r.get('push')
+                if push and (type(push['base'])!=int or push['base']<0):raise ValueError()
+                if push and push['doc']['kind'] in ('active','run'):
+                    ids=set()
+                    for interval in push['doc'].get('intervals',[]):
+                        key=interval.get('id')
+                        if not key or key in ids:raise ValueError()
+                        ids.add(key)
                 if (r.get('push') or {}).get('doc',{}).get('kind')=='file':
                     files=r['push']['doc']['document']['files']
                     if len(files)!=1 or str(uuid.UUID(files[0]['id']))!=r['push']['doc']['id']:raise ValueError()
@@ -115,7 +128,20 @@ class Hub(Accounts):
                     if not blobs.complete(root,f['hash']):raise ValueError()
                 result=objects.exchange(db,device,r)
             elif path=='/conflicts':
+                item=conflicts.lookup(db,device,r['id'],admin=True) if r.get('id') else None
+                extra=None
+                if item and item['kind']=='note':
+                    current=db.execute('SELECT extra FROM sync_changes WHERE seq=?',(item['version'],)).fetchone()
+                    extra=json.loads(current[0]) if current else {}
+                    if r.get('choice')=='incoming':
+                        extra.update({k:item['incoming'][k] for k in ('pinned','noteDate','sourceType','summary') if k in item['incoming']})
+                    if r.get('choice')=='merge' and len(r.get('text',''))>10000:raise ValueError()
                 result=conflicts.handle(db,device,r,admin=True)
+                if extra is not None:
+                    if r.get('choice'):
+                        db.execute('UPDATE sync_changes SET extra=? WHERE seq=(SELECT max(seq) FROM sync_changes WHERE uid=?)',
+                                   (json.dumps(extra),item['incoming']['id']))
+                    elif result['current']:result['current'].update(extra)
             else:raise ValueError()
         if r.get('push') or r.get('choice'):
             with self.signal:self.signal.notify_all()
