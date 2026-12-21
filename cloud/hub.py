@@ -10,6 +10,8 @@ class Hub(Accounts):
         self.rates={}
         with journal.transaction(self.db) as db:
             db.execute("CREATE TABLE IF NOT EXISTS clients(key BLOB PRIMARY KEY REFERENCES sessions(key) ON DELETE CASCADE,device TEXT,label TEXT,created INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS installs(uid TEXT, proof BLOB, device TEXT UNIQUE, PRIMARY KEY(uid,proof))")
+
     def allow(self,peer,login):
         with self.signal:
             now=time.monotonic()
@@ -43,13 +45,27 @@ class Hub(Accounts):
             return row['uid'],row['device']
 
     def handle(self,path,token,r):
+        reply=self.dispatch(path,token,r)
+        if path not in ('/login','/logout','/revoke','/wait'):
+            self.identity(token)
+        return reply
+
+    def dispatch(self,path,token,r):
         if type(r.get('protocol'))!=int or r['protocol']!=1:raise ValueError()
         if path=='/login':
             label=r['platform']
             if label not in ('Windows','Android'):raise ValueError()
+            proof=r.get('installation')
+            if proof is not None and (not isinstance(proof,str) or len(proof)!=64 or any(c not in '0123456789abcdef' for c in proof)):
+                raise ValueError()
             result=self.login(r['name'],r['password'])
             device=journal.guid()
             with journal.transaction(self.db) as db:
+                if proof:
+                    pair=(result['uid'],digest(proof))
+                    db.execute('INSERT OR IGNORE INTO installs VALUES(?,?,?)',(*pair,device))
+                    device=db.execute('SELECT device FROM installs WHERE uid=? AND proof=?',pair).fetchone()[0]
+                    db.execute('DELETE FROM sessions WHERE uid=? AND key IN (SELECT key FROM clients WHERE device=?)',(result['uid'],device))
                 db.execute('INSERT INTO clients VALUES(?,?,?,?)',(digest(result['token']),device,label,int(time.time())))
             return dict(result,device=device)
         uid,device=self.identity(token)
@@ -63,7 +79,7 @@ class Hub(Accounts):
         file=root/'library.sqlite'
         if not file.is_file():raise ValueError()
         if path=='/wait':
-            until=time.monotonic()+12
+            until=time.monotonic()+(4 if r.get("desktopWait") else 12)
             with self.signal:
                 while True:
                     with journal.transaction(file) as db:
@@ -91,6 +107,10 @@ class Hub(Accounts):
                 for item in result['changes']:
                     item['doc'].update(json.loads(db.execute('SELECT extra FROM sync_changes WHERE seq=?',(item['seq'],)).fetchone()[0]))
             elif path=='/objects':
+                if (r.get('push') or {}).get('doc',{}).get('kind')=='file':
+                    files=r['push']['doc']['document']['files']
+                    if len(files)!=1 or str(uuid.UUID(files[0]['id']))!=r['push']['doc']['id']:raise ValueError()
+                    if not files[0]['name'] or len(files[0]['name'])>255 or any(c in files[0]['name'] for c in ('/','\\',':','\x00')):raise ValueError()
                 for f in ((r.get('push') or {}).get('doc',{}).get('document') or {}).get('files',[]):
                     if not blobs.complete(root,f['hash']):raise ValueError()
                 result=objects.exchange(db,device,r)

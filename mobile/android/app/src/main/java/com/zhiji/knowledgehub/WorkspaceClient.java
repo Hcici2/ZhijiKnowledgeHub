@@ -46,7 +46,14 @@ final class WorkspaceClient {
         if(body==null)body=new JSONObject();
         if("login".equals(op)){
             if(!uid.isEmpty())return error("active");
-            JSONObject login=post("/login","",body.put("platform","Android"));
+            SharedPreferences install=context.getSharedPreferences("account-install",0);
+            String sealed=install.getString("proof",null);
+            if(sealed==null){
+                byte[] bytes=new byte[32];new java.security.SecureRandom().nextBytes(bytes);
+                sealed=LanCredentials.seal("account-install",Vault.hex(bytes),true);
+                if(!install.edit().putString("proof",sealed).commit())throw new IOException();
+            }
+            JSONObject login=post("/login","",body.put("platform","Android").put("installation",LanCredentials.open("account-install",sealed)));
             if(login.has("error"))return login;
             String id=UUID.fromString(login.getString("uid")).toString(),dev=login.getString("device");
             String protectedToken=LanCredentials.seal("v3/"+id+"/"+dev,login.getString("token"),true);

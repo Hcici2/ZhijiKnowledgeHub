@@ -20,6 +20,10 @@ class Workspaces:
         self.store=self.root/'session.sqlite'
         with closing(sqlite3.connect(self.store)) as db:
             db.execute('CREATE TABLE IF NOT EXISTS identity(id INTEGER PRIMARY KEY,data BLOB)')
+            db.execute('CREATE TABLE IF NOT EXISTS installation(id INTEGER PRIMARY KEY,data BLOB)')
+            if not db.execute('SELECT 1 FROM installation').fetchone():
+                db.execute('INSERT INTO installation VALUES(1,?)',(_dpapi(secrets.token_hex(32).encode(),protect=True),))
+                db.commit()
     def activate(self,s):
         if self.current and self.current[0]['token']==s['token']:return
         folder=self.root/str(uuid.UUID(s['uid']))
@@ -36,7 +40,8 @@ class Workspaces:
             with self.lock, closing(sqlite3.connect(self.store)) as db:
                 if op=='login':
                     if db.execute('SELECT 1 FROM identity').fetchone():return dict(error='active')
-                    s=remote(self.config,'login',dict(req['payload'],platform='Windows'))
+                    proof=_dpapi(db.execute('SELECT data FROM installation').fetchone()[0],protect=False).decode()
+                    s=remote(self.config,'login',dict(req['payload'],platform='Windows',installation=proof))
                     if 'error' in s:return s
                     self.activate(s)
                     db.execute('INSERT INTO identity VALUES(1,?)',(_dpapi(json.dumps(s).encode(),protect=True),))
@@ -63,7 +68,7 @@ class Workspaces:
         if op=='sync':return replica.exchange(s['device'],rpc)
         if op=='wait':
             with journal.transaction(replica.path) as db:p=positions(db)
-            return rpc('wait',p)
+            return rpc('wait',dict(p,desktopWait=True))
         if op=='logout':
             try:rpc('logout',{})
             except Exception:pass

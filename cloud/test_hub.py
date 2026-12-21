@@ -23,6 +23,29 @@ class HubTests(unittest.TestCase):
         self.rpc(self.b,'revoke',device=self.w['device'])
         self.rpc(self.w,'revoke',device=self.m['device'])
         with self.assertRaises(PermissionError):self.rpc(self.m,'devices')
+    def test_relogin_renew_expiry_and_replay(self):
+        import time
+        proof=secrets.token_hex(32)
+        def login(n='a'):
+            return self.h.handle('/login','',dict(protocol=1,name=n,password=self.pw,platform='Android',installation=proof))
+        a=login()
+        op=dict(op=journal.guid(),base=0,doc=dict(kind='task',id=journal.guid(),title='retry'))
+        initial=self.rpc(a,'objects',checkpoint=0,push=op)
+        b=login('b')
+        self.assertNotEqual(a['device'],b['device'])
+        renewed=login()
+        self.assertEqual(a['device'],renewed['device'])
+        with self.assertRaises(PermissionError):self.rpc(a,'devices')
+        self.assertEqual(initial,self.rpc(renewed,'objects',checkpoint=0,push=op))
+        with journal.transaction(self.h.db) as db:
+            db.execute('UPDATE sessions SET expires=?',(time.time()+60,))
+        self.rpc(renewed,'devices')
+        with journal.transaction(self.h.db) as db:
+            self.assertGreater(db.execute('SELECT max(expires) FROM sessions').fetchone()[0],time.time()+86400)
+            db.execute('UPDATE clients SET created=0')
+        with self.assertRaises(PermissionError):self.rpc(renewed,'devices')
+        self.assertEqual(login()['device'],a['device'])
+
     def test_objects_and_resume(self):
         raw=b'x'*90000
         h=hashlib.sha256(raw).hexdigest()
