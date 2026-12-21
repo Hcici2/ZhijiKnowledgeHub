@@ -13,6 +13,14 @@ class Workspaces:
         self.root=root/'account-v3'
         self.root.mkdir(exist_ok=True)
         self.config=json.loads(config.read_text())
+        # Overrides select a different address, never a different trust root.
+        override=root/'account-address.json'
+        if override.exists():
+            from service import private_address
+            addr=json.loads(override.read_text())
+            port=addr['port']
+            if type(port)!=int or not 1024<=port<=65535:raise ValueError()
+            self.config.update(host=str(private_address(addr['host'])),port=port)
         self.source=source
         self.lock=threading.RLock()
         self.current=None

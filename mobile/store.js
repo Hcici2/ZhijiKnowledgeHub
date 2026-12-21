@@ -65,12 +65,19 @@ export function importNew(current, incoming) {
   })
 }
 // Stable keyset pages keep note bodies out of account save responses.
-export async function accountPages(uid,since=-1) {
+export async function accountPages(uid,since=-1,keep='',search='',valid=()=>true) {
   const rows=[]
   let after=''
   for(;;){
     const page=await bridge.page({uid,after,since})
-    rows.push(...page.notes)
+    if(!valid())return []
+    for(const n of page.notes){
+      if(search){
+        if(selectNotes([n],search,'','','').length)rows.push(n.id)
+      }else if(n.id!==keep && n.body.length>180){
+        rows.push({...n,body:Array.from(n.body).slice(0,160).join(''),files:[],_brief:true})
+      }else rows.push(n)
+    }
     if(page.notes.length<64)return rows
     if(page.after<=after)throw Error('分页游标无效')
     after=page.after
@@ -93,6 +100,7 @@ function webRead() {
   return { notes:JSON.parse(localStorage.getItem(webKey)), version:'浏览器预览', build:null }
 }
 export async function writeNotes(rows, expectedNote) {
+  if(rows.some(n=>n._brief))throw Error('请重新读取完整笔记')
   const notes = validate(rows)
   const bases = Array.isArray(expectedNote) ? expectedNote : [expectedNote]
   if (bases.length !== notes.length || bases.some((base,i) => base !== null && base?.id !== notes[i].id))

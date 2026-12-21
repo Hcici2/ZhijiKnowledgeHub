@@ -1,7 +1,7 @@
 <script setup>
 const workspace=window.zhWorkspace
 
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { watch, computed, onMounted, onUnmounted, ref } from 'vue'
 import { accountPages,openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,sharedFilter,native } from './store.js'
 import { changedLines } from './deskTime.js'
 import { draftKey, useNoteDraft } from './noteDraft.js'
@@ -22,7 +22,7 @@ async function documents(op,extra={}){
   await run(async()=>{
     const raw=['backup','restore'].includes(op) ? localStorage.getItem(draftKey)||'' : ''
     const state=await vault.choose({op,uid:workspace?.uid,id:current.value,draft:raw,...extra})
-    notes.value=workspace?.uid?await accountPages(workspace.uid):state.notes
+    notes.value=workspace?.uid?await accountPages(workspace.uid,-1,current.value):state.notes
     shared.value=state.shared||[]
     if(op==='loose'){message.value='附件已保存在本机';workspace.wake();return}
     if(state.draft && op==='restore')await restoreDraft(state.draft)
@@ -60,7 +60,7 @@ function mergeNotes(changes){
 async function reloadNotes(){
   const state=await vault.read()
   if(workspace?.uid){
-    mergeNotes(await accountPages(workspace.uid,checkpoint))
+    mergeNotes(await accountPages(workspace.uid,checkpoint,current.value))
     checkpoint=state.checkpoint
   }else notes.value=state.notes
   shared.value=state.shared||[]
@@ -133,8 +133,22 @@ function useSharedSearch(event) {
 }
 const categories=computed(()=>[...new Set([...active.value.map(n=>n.category).filter(Boolean),...sharedCategories.value])].sort())
 const tags=computed(()=>[...new Set(active.value.flatMap(n=>tagList(n.tags)))].sort())
+const matches=ref(null),limit=ref(48)
+watch([query,notes,tag,category,order],([term],_,invalidate)=>{
+  limit.value=48
+  matches.value=null
+  if(!workspace?.uid||!term.trim()||!notes.value.some(n=>n._brief))return
+  let valid=true
+  const delay=setTimeout(async()=>{
+    try{
+      const ids=await accountPages(workspace.uid,-1,'',term,()=>valid)
+      if(valid)matches.value=new Set(ids)
+    }catch{if(valid)message.value='全文检索失败，请重试'}
+  },160)
+  invalidate(()=>{valid=false;clearTimeout(delay)})
+})
 const results=computed(()=>{
-  const rows=selectNotes(notes.value,query.value,category.value,tag.value,order.value)
+  const rows=selectNotes(matches.value?notes.value.filter(n=>matches.value.has(n.id)):notes.value,matches.value?'':query.value,category.value,tag.value,order.value)
   return workspace?.uid?rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)):rows
 })
 const heading=computed(()=>page.value==='知识库'?'我的知识库':page.value)
@@ -151,7 +165,23 @@ function go(to) {
   return true
 }
 function clear(){query.value='';tag.value='';category.value=''}
-function read(n){if(go('阅读'))current.value=n.id}
+async function full(n){
+  if(!n?._brief)return n
+  const result=await vault.page({uid:workspace.uid,single:n.id})
+  if(result.note.id!==n.id)throw Error('请重新打开笔记')
+  return result.note
+}
+function read(n){
+  if(n._brief)return run(async()=>{const item=await full(n);mergeNotes([item]);if(go('阅读'))current.value=n.id})
+  if(go('阅读'))current.value=n.id
+}
+function recoverTrash(n){
+  return run(async()=>{
+    const item=await full(n)
+    if(!item.deleted)throw Error('此笔记已恢复')
+    await persist([{...item,deleted:0,updated:Date.now()}],[item])
+  })
+}
 function edit(n) {
   if (!ready.value || busy.value || draft.value || !go(n?'编辑笔记':'新建笔记')) return
   begin(n)
@@ -163,6 +193,11 @@ async function restoreDraft(incoming) {
       localStorage.setItem(draftKey, incoming)
       raw = incoming
       await vault.draftReceived({draft:incoming})
+    }
+    if(raw&&workspace?.uid){
+      const id=JSON.parse(raw).id
+      const cached=notes.value.find(n=>n.id===id)
+      if(cached?._brief)mergeNotes([await full(cached)])
     }
     if (recover(raw, notes.value)) {
       const old = notes.value.find(n => n.id === draft.value.id)
@@ -252,12 +287,17 @@ function rename(){
   if(!from || from===to || !confirm(to?'确认批量重命名？':'确认从所有笔记中移除此项？'))return
   run(async()=>{
     const rows=[]
-    for(const n of notes.value){
+    const original=[]
+    for(const brief of notes.value){
+      if(kind.value==='分类'?brief.category!==from:!tagList(brief.tags).includes(from))continue
+      const n=await full(brief)
+      if(kind.value==='分类'?n.category!==from:!tagList(n.tags).includes(from))continue
+      original.push(n)
       if(kind.value==='分类' && n.category===from)rows.push({...n,category:to,updated:Date.now()})
       if(kind.value==='标签' && tagList(n.tags).includes(from))
         rows.push({...n,tags:[...new Set(tagList(n.tags).map(t=>t===from?to:t).filter(Boolean))].join('，'),updated:Date.now()})
     }
-    await persist(rows);clear();term.value='';replacement.value='';message.value='已更新 '+rows.length+' 条笔记'
+    await persist(rows,original);clear();term.value='';replacement.value='';message.value='已更新 '+rows.length+' 条笔记'
   })
 }
 function restoreFile(event){
@@ -300,8 +340,8 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 </template></header>
 <div v-if="message" class="message" role="status">{{message}}</div>
 <section class="scroll" :key="page" :class="{writing:!!draft}">
-<template v-if="page==='知识库'"><button class="entry" v-for="n in results" :key="n.id" @click="read(n)"><strong><span v-if="n.pinned">置顶 · </span><MatchText :text="n.title||n.body.split('\n',1)[0]" :query="query" excerpt/></strong><span><MatchText :text="n.body" :query="query" excerpt/></span><small><MatchText :text="[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')" :query="query"/></small></button>
-<p v-if="ready&&!results.length">{{active.length?'没有匹配的笔记':'还没有笔记'}}</p><button v-if="!results.length&&(query||category||tag)" @click="clear">清除搜索与筛选</button></template>
+<template v-if="page==='知识库'"><button class="entry" v-for="n in results.slice(0,limit)" :key="n.id" @click="read(n)"><strong><span v-if="n.pinned">置顶 · </span><MatchText :text="n.title||n.body.split('\n',1)[0]" :query="query" excerpt/></strong><span><MatchText :text="n.body" :query="query" excerpt/></span><small><MatchText :text="[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')" :query="query"/></small></button>
+<button v-if="results.length>limit" @click="limit+=48">加载更多笔记</button><p v-if="ready&&!results.length">{{active.length?'没有匹配的笔记':'还没有笔记'}}</p><button v-if="!results.length&&(query||category||tag)" @click="clear">清除搜索与筛选</button></template>
 <article v-if="page==='阅读' && note"><button v-if="workspace?.uid" :disabled="busy" @click="run(()=>persist([{...note,pinned:note.pinned?0:1,updated:Date.now()}]))">{{note.pinned?'取消置顶':'置顶'}}</button><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
 <button @click="documents('attach')">添加附件</button> <button @click="historyView">历史版本</button> <button @click="relatedTasks">关联任务</button></template><p><button class="danger" @click="remove">移入回收站</button></p></article>
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read" @changed="notifyDataChanged('desk')"/>
@@ -317,7 +357,7 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 <button class="setting" :disabled="busy||!ready" @click="documents('restore')">合并恢复完整备份</button><details><summary>加密备份与恢复</summary><label>备份口令<input type="password" autocomplete="off" v-model="password"></label><small>至少 10 位。无法找回口令。分段加密，解压资料上限 4 GiB。</small><button :disabled="busy||password.length&lt;10" @click="secureArchive('backup')">导出加密备份</button><button :disabled="busy||!password" @click="secureArchive('restore')">恢复加密备份</button></details></template><button v-if="!native" class="setting" :disabled="!ready||busy" @click="run(async()=>{await exportNotes(notes);message='备份已导出'})">导出笔记备份 <b>›</b></button><label class="setting file">{{native?'导入旧版 JSON 笔记':'从备份恢复'}}<input type="file" accept="application/json,.json" @change="restoreFile"></label><h3>关于知己</h3><div class="setting">当前版本 <small>{{version}}</small></div><div class="setting">资料存储 <small>{{native?'本机 SQLite':'浏览器预览'}}</small></div></template>
 <template v-if="page==='分类与标签'"><label>管理项目<select v-model="kind" @change="term=''"><option>分类</option><option>标签</option></select></label><label>选择原名称<select v-model="term"><option value="">请选择</option><option v-for="s in (kind==='分类'?categories:tags)">{{s}}</option></select></label><label>新名称<input v-model="replacement" placeholder="留空将移除该项"></label><button :disabled="!term||busy" @click="rename">应用修改</button><p><small>写笔记时可直接添加新的分类和标签。</small></p></template>
 <template v-if="page==='历史版本'"><template v-if="revision"><h2>{{revision.document.title||'未命名笔记'}}</h2><div class="body">{{revision.document.body}}</div><details><summary>与当前版本对照</summary><strong>当前标题</strong><p>{{note.title}}</p><div v-for="change in changedLines(revision.document.body,note.body)" :key="change.label"><strong>{{change.label}}</strong><pre class="body">{{change.text}}</pre></div></details><button @click="applyVersion(revision)">恢复此版本</button></template><template v-else><p v-if="!revisions.length">修改笔记后，可在这里查看之前的版本。</p><button class="entry" v-for="r in revisions" :key="r.id" @click="revision=r"><strong>{{r.document.title||'未命名笔记'}}</strong><span>{{r.document.body}}</span><small>{{fullDate(r.at)}}</small></button></template></template>
-<template v-if="page==='回收站'"><p v-if="!trash.length">回收站为空</p><div class="setting" v-for="n in trash" :key="n.id"><strong>{{n.title||n.body.split('\n')[0]}}</strong><button :disabled="busy" @click="run(()=>persist([{...n,deleted:0,updated:Date.now()}]))">恢复</button></div></template>
+<template v-if="page==='回收站'"><p v-if="!trash.length">回收站为空</p><div class="setting" v-for="n in trash" :key="n.id"><strong>{{n.title||n.body.split('\n')[0]}}</strong><button :disabled="busy" @click="recoverTrash(n)">恢复</button></div></template>
 </section>
 <nav v-if="['知识库','任务','每日回顾','设置'].includes(page)" aria-label="主导航"><button v-for="s in ['知识库','任务','每日回顾','设置']" :aria-current="page===s?'page':undefined" @click="go(s)">{{s}}</button></nav>
 </main></template>

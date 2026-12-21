@@ -18,6 +18,13 @@ final class WorkspaceClient {
         try(InputStream in=context.getAssets().open("account-endpoint.json")){
             cfg=new JSONObject(new java.util.Scanner(in,"UTF-8").useDelimiter("\\A").next());
         }
+        File address=new File(context.getFilesDir(),"account-address.json");
+        if(address.isFile()){
+            try(java.util.Scanner input=new java.util.Scanner(address,"UTF-8")){
+                JSONObject target=new JSONObject(input.useDelimiter("\\A").next());
+                cfg.put("host",target.getString("host")).put("port",target.getInt("port"));
+            }
+        }
         session=context.getSharedPreferences("workspace-v3",0);
         uid=session.getString("uid","");
         device=session.getString("device","");

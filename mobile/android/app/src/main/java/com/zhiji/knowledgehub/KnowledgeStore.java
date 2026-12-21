@@ -145,6 +145,12 @@ public class KnowledgeStore extends Plugin {
         long since=call.getData().optLong("since",-1L);
         try{
             JSArray rows=new JSArray();
+            String wanted=call.getString("single","");
+            if(!wanted.isEmpty()){
+                String raw=Vault.previous(db,wanted);
+                if(raw==null)throw new IOException("笔记已变化");
+                JSObject result=new JSObject();result.put("note",new JSONObject(raw));call.resolve(result);return;
+            }
             String last=call.getString("after","");
             String query=since<0?"SELECT id,document FROM notes WHERE id>? ORDER BY id LIMIT 64":
                 "SELECT n.id,n.document FROM lan_heads h JOIN notes n ON n.id=h.uid WHERE h.rev>? AND h.uid>? ORDER BY h.uid LIMIT 64";
