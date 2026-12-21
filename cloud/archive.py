@@ -13,7 +13,7 @@ def verified_files(root):
     if root.is_symlink() or root.is_junction():raise ValueError('redirected directory')
     for p in root.rglob('*'):
         if p.is_symlink() or p.is_junction():raise ValueError('redirected entry')
-        if p.is_file() and p.name!='manifest.json':
+        if p.is_file() and p!=root/'manifest.json':
             key=p.relative_to(root).as_posix()
             if p.parent==root and p.name not in ('zhiji.db','library.sqlite','mobile.sqlite'):raise ValueError('unexpected file')
             if p.parent!=root and p.parent not in (root/'attachments',root/'blobs'):raise ValueError('unexpected folder')
@@ -36,6 +36,12 @@ def check(path):
             for key,h in db.execute("SELECT a.id,c.sha256 FROM attachments a LEFT JOIN attachment_checks c ON c.id=a.id"):
                 originals=[x for x in (path.parent/'attachments').iterdir() if x.name==key or '-'+key in x.name]
                 if len(originals)!=1 or h and checksum(originals[0])!=h:raise ValueError('missing attachment')
+        if 'sync_obj' in tables:
+            for raw, in db.execute("SELECT doc FROM sync_obj WHERE kind IN ('history','file')"):
+                for f in (json.loads(raw).get('document') or {}).get('files',[]):
+                    h=f['hash']
+                    if len(h)!=64 or any(c not in '0123456789abcdef' for c in h) or not (path.parent/'blobs'/h).is_file():
+                        raise ValueError('missing history blob')
         if 'sync_changes' in tables:
             for raw, in db.execute('SELECT DISTINCT files FROM sync_changes'):
                 for f in json.loads(raw):
@@ -55,6 +61,9 @@ def copy(source,dest,restore=False):
     if restore:
         manifest=json.loads((source/'manifest.json').read_text())
         if manifest.get('format')!=1 or manifest['files']!=verified_files(source):raise ValueError('snapshot changed')
+    if not restore:
+        for entry in [source/name,source/'attachments',source/'blobs']:
+            if entry.is_symlink() or entry.is_junction():raise ValueError('unexpected link')
     staging=dest.with_name(dest.name+'.partial')
     staging.mkdir()
     if restore:shutil.copyfile(source/name,staging/name)

@@ -80,6 +80,18 @@ class Accounts:
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
+    def do_GET(self):
+        if self.path!='/healthz':
+            self.send_error(404)
+            return
+        try:
+            with sqlite3.connect(self.server.accounts.db.as_uri()+'?mode=ro',uri=True,timeout=2) as db:
+                db.execute('SELECT uid FROM users LIMIT 1').fetchone()
+            self.send_response(204)
+        except Exception:self.send_response(503)
+        self.send_header('Cache-Control','no-store')
+        self.end_headers()
+
     def do_POST(self):
         try:
             if hasattr(self.server.accounts,'allow') and not self.server.accounts.allow(self.client_address[0],self.path=='/login'):
@@ -100,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 class Server(ThreadingHTTPServer):
+    def handle_error(self,request,client_address):
+        print('TLS request interrupted',file=sys.stderr)
     def get_request(self):
         conn,peer=super().get_request()
         conn.settimeout(14)

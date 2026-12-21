@@ -46,6 +46,24 @@ class HubTests(unittest.TestCase):
         with self.assertRaises(PermissionError):self.rpc(renewed,'devices')
         self.assertEqual(login()['device'],a['device'])
 
+    def test_catalog_recovery(self):
+        from deploy import backup,restore,lease
+        import sqlite3
+        with tempfile.TemporaryDirectory() as other:
+            outer=Path(other)
+            with lease(self.root),self.assertRaises(sqlite3.OperationalError):
+                backup(self.root,outer/'busy')
+            self.assertEqual(backup(self.root,outer/'snapshot'),2)
+            self.assertEqual(restore(outer/'snapshot',outer/'fresh','127.0.0.1',38470),2)
+            self.h=Hub(outer/'fresh')
+            with self.assertRaises(PermissionError):self.rpc(self.w,'devices')
+            self.assertEqual(self.login('a','Windows')['uid'],self.w['uid'])
+            with self.assertRaises(FileExistsError):restore(outer/'snapshot',outer/'fresh','127.0.0.1',38470)
+            with (outer/'snapshot'/'accounts.sqlite').open('ab') as f:f.write(b'bad')
+            with self.assertRaises(ValueError):restore(outer/'snapshot',outer/'bad','127.0.0.1',38470)
+            self.assertFalse((outer/'bad').exists())
+            self.assertEqual(self.login('a','Android')['uid'],self.w['uid'])
+
     def test_objects_and_resume(self):
         raw=b'x'*90000
         h=hashlib.sha256(raw).hexdigest()
