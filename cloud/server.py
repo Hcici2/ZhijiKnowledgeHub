@@ -82,8 +82,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_POST(self):
         try:
+            if hasattr(self.server.accounts,'allow') and not self.server.accounts.allow(self.client_address[0],self.path=='/login'):
+                raise ValueError()
             n=int(self.headers.get('Content-Length','0'))
-            if not 0<n<=160000:raise ValueError()
+            if not 0<n<=1048576:raise ValueError()
             req=json.loads(self.rfile.read(n))
             token=self.headers.get('Authorization','').removeprefix('Bearer ')
             result=self.server.accounts.handle(self.path,token,req)

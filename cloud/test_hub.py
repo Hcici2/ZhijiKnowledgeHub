@@ -1,0 +1,40 @@
+import secrets, tempfile, unittest, uuid
+from pathlib import Path
+from hub import Hub, journal, blobs
+import base64, hashlib
+
+class HubTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.h=Hub(self.root)
+        self.pw=secrets.token_urlsafe()
+        for n in ['a','b']: self.h.add(n,self.pw)
+        self.w=self.login('a','Windows')
+        self.m=self.login('a','Android')
+        self.b=self.login('b','Android')
+    def login(self,name,platform):
+        return self.h.handle('/login','',dict(protocol=1,name=name,platform=platform,password=self.pw))
+    def rpc(self,u,route,**kw):
+        return self.h.handle('/'+route,u['token'],dict(protocol=1,**kw))
+    def test_device_isolation(self):
+        self.assertEqual(len(self.rpc(self.w,'devices')['items']),2)
+        self.rpc(self.b,'revoke',device=self.w['device'])
+        self.rpc(self.w,'revoke',device=self.m['device'])
+        with self.assertRaises(PermissionError):self.rpc(self.m,'devices')
+    def test_objects_and_resume(self):
+        raw=b'x'*90000
+        h=hashlib.sha256(raw).hexdigest()
+        part=lambda i:dict(hash=h,size=len(raw),offset=i,data=base64.b64encode(raw[i:i+blobs.CHUNK]).decode())
+        self.rpc(self.w,'blob/put',**part(0))
+        self.h=Hub(self.root)
+        offset=self.rpc(self.w,'blob/put',size=len(raw),hash=h)['offset']
+        self.assertTrue(self.rpc(self.w,'blob/put',**part(offset))['complete'])
+        with self.assertRaises(FileNotFoundError):self.rpc(self.b,'blob/get',hash=h,offset=0)
+        push=dict(op=journal.guid(),base=0,doc=dict(kind='task',id=journal.guid(),title='任务'))
+        for _ in range(2):self.rpc(self.w,'objects',checkpoint=0,push=push)
+        self.assertEqual(len(self.rpc(self.m,'objects',checkpoint=0)['changes']),1)
+        self.assertFalse(self.rpc(self.b,'objects',checkpoint=0,uid=self.w['uid'])['changes'])
+
+if __name__=='__main__':unittest.main()
