@@ -1,4 +1,10 @@
-# 当前交接 · ZH-CORE-003
+# 当前交接 · ZH-CORE-003-R1
+
+- 开发分支 feature/zh-sync-001。Windows 0.3.10 隔离候选版和 Android 0.1.13-test (14) 从 40a9d33 构建，服务修订 1e5212d，打包工具 f5cc431。本机 ZH-CORE-003/R1 下 Start-Accounts.cmd、Service、win10、APK 与合成验证记录，父目录 desktop/program/launch.vbs 和 Show-Test-Accounts.cmd。不得上传工作目录或测试快照。
+- 运行与回滚见 cloud/DEPLOY.md。验证了旧目录快照、重签、全新 Windows 数据层登录重建、服务进程重启、分块中断及重放、撤销后手机离线保存重登补发、长文末尾搜索及历史恢复、真实手机 6 份原件哈希、双端计时共 3160ms。恢复快照在第二轮手机计时之前，含 7 条笔记、24 条共享历史、6 份附件、1 个任务、1 次执行及 1 条回顾。真机最终增加一次计时和旧测试遗留 14 条本机快照。主机测试账号 10、前端 45、移动 34、同步 45、桌面运行时 8。
+- 下一步先完成账号专用公网地址与证书更新通道、独立主机安全基线及备份保护。未验证新实体手机换根、跨网络、长时间后台、超大库与复杂计时争议的人机裁决。列表仍保留轻量摘要索引，全文检索按批扫描。保留各端资料，禁止降级、清库、使用真实数据和直接暴露公网。
+
+## ZH-CORE-003 历史基线
 
 - 分支 feature/zh-sync-001，从 5c31a3d 增量开发。隔离版本 Windows 0.3.9 (d93874e)，Android 0.1.12-test (13，9297c14)，本机 ZH-CORE-003 输出目录内含不可外传的测试服务状态和备份。入口 Start-Accounts.cmd、Show-Test-Accounts.cmd、desktop/program/launch.vbs。只用于合成数据。0.3.6 / 0.3.8 存在停机问题，请用 0.3.9。
 - cloud/hub.py 新建服务用 init <私网IPv4>，已有服务仅 serve。保留 CORE-002 下述构建开关。登录走 WorkspaceGate，账号隔离数据库在 workspaces.py、WorkspaceClient.java；账号页不再维护另一份笔记。本机资料、旧配对和旧账号试验库不自动迁入。
