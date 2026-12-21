@@ -138,13 +138,32 @@ public class KnowledgeStore extends Plugin {
             getActivity().runOnUiThread(()->getActivity().requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},718));
         call.resolve();
     }
+    @PluginMethod public void page(PluginCall call) {
+        if(!allowed(call))return;
+        if(accountId.isEmpty() || !accountId.equals(call.getString("uid"))){call.reject("请重新打开资料库");return;}
+        SQLiteDatabase db=helper.getReadableDatabase();
+        long since=call.getData().optLong("since",-1L);
+        try{
+            JSArray rows=new JSArray();
+            String last=call.getString("after","");
+            String query=since<0?"SELECT id,document FROM notes WHERE id>? ORDER BY id LIMIT 64":
+                "SELECT n.id,n.document FROM lan_heads h JOIN notes n ON n.id=h.uid WHERE h.rev>? AND h.uid>? ORDER BY h.uid LIMIT 64";
+            try(Cursor c=db.rawQuery(query,since<0?new String[]{last}:new String[]{Long.toString(since),last})){
+                while(c.moveToNext()){last=c.getString(0);rows.put(new JSONObject(c.getString(1)));}
+            }
+            JSObject result=new JSObject();
+            result.put("after",last);result.put("notes",rows);
+            call.resolve(result);
+        }catch(Exception error){call.reject("读取账号笔记失败");}
+    }
     private JSObject snapshot(SQLiteDatabase db) throws Exception {
         JSArray notes = new JSArray();
-        try (Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id", null)) {
+        if(accountId.isEmpty())try (Cursor c=db.rawQuery("SELECT document FROM notes ORDER BY id", null)) {
             while(c.moveToNext()) notes.put(new JSONObject(c.getString(0)));
         }
         JSObject result=new JSObject();
         result.put("notes",notes);
+        if(!accountId.isEmpty())result.put("checkpoint",Long.parseLong(LanSync.get(db,"checkpoint","0")));
         result.put("shared",new JSArray(LanObjects.shared(db).toString()));
         try(Cursor c=db.rawQuery("SELECT value FROM meta WHERE name='recoveredDraft'",null)){if(c.moveToFirst())result.put("draft",c.getString(0));}
         try(Cursor c=db.rawQuery("SELECT value FROM meta WHERE name='migration'",null)){
@@ -255,7 +274,12 @@ public class KnowledgeStore extends Plugin {
                 }
                 db.setTransactionSuccessful();
             } finally {db.endTransaction();}
-            call.resolve(snapshot(db));
+            if(accountId.isEmpty())call.resolve(snapshot(db));
+            else {
+                JSObject result=new JSObject();
+                result.put("changed",rows);
+                call.resolve(result);
+            }
         } catch(Exception e){call.reject("资料写入失败："+e.getMessage(),e);}
     }
     @PluginMethod public void exportFile(PluginCall call){

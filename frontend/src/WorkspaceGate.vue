@@ -58,7 +58,7 @@ async function listen(){
   try{
     const r=await api('wait')
     wait=false
-    if(r.changed)schedule(0)
+    if(r.changed||ctx.status.includes('失败')||ctx.status.includes('离线'))schedule(0)
     else void listen()
   }catch(e){wait=false;if(!busy)retry(e)}
 }
@@ -75,7 +75,7 @@ async function exchange(){
     backoff=900;busy=false
     if(r.pending||again||dirty)schedule(dirty?900:80)
     else void listen()
-  }catch(e){busy=false;retry(e)}
+  }catch(e){busy=false;dirty=true;retry(e)}
 }
 function namespaced(uid:string){
   const prefix='profile:'+uid+':'
@@ -93,6 +93,7 @@ onMounted(async()=>{
   try{
     const state=await api('load')
     if(state.uid){
+      localStorage.removeItem('profile-choice')
       Object.assign(ctx,state,{status:'正在连接'})
       namespaced(state.uid)
       if(!props.bridge)window.fetch=async(input,init)=>{

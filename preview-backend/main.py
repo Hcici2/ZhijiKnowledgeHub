@@ -147,7 +147,9 @@ DB_PATH = DATA_DIR / "zhiji.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 if WORKSPACE:
     # Only reachable via the ticket-checked private ASGI dispatcher.
-    def require_session():
+    def require_session(request: Request):
+        if request.scope.get('workspace_authorized') != WORKSPACE:
+            raise HTTPException(401, '请先登录账号')
         return True
 else:
     auth_router, require_session = build_auth(DATA_DIR)

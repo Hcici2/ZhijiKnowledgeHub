@@ -3630,7 +3630,7 @@ function isSyncDraftProtected(): boolean {
 }
 
 if(workspace){
-  workspace.busy=()=>authState.value!=='ready'||isSyncDraftProtected()||captureBusy.value||attachmentUploadBusy.value
+  workspace.busy=()=>!!workspace.uid&&authState.value!=='ready'||isSyncDraftProtected()||captureBusy.value||attachmentUploadBusy.value
   workspace.refresh=applySilentSyncRefresh
 }
 async function applySilentSyncRefresh() {
@@ -3829,7 +3829,7 @@ onUnmounted(() => {
       <button v-if="workspace" class="nav-item" @click="workspace.open()">{{workspace.uid?workspace.name+' · '+workspace.status:'登录账号'}}</button>
       <button class="rail-account" type="button" popovertarget="rail-account-menu" aria-label="账户菜单">账户</button>
       <div id="rail-account-menu" class="rail-account-menu" popover @click="($event.currentTarget as HTMLElement).hidePopover()">
-          <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
+          <button v-if="!workspace?.uid" class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
             {{ changingPassword ? '取消修改' : '修改密码' }}
           </button>
           <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">{{workspace?.uid?'账号与同步':'退出登录'}}</button>
@@ -3851,7 +3851,7 @@ onUnmounted(() => {
           <div id="workspace-primary-actions" />
           <span v-if="isDevelopmentPreview" class="preview-label">开发预览</span>
           <div class="desktop-account-actions">
-            <button class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
+            <button v-if="!workspace?.uid" class="search-clear" :disabled="authBusy" @click="resetAuthForm(); changingPassword = !changingPassword">
             {{ changingPassword ? '取消修改' : '修改密码' }}
           </button>
           <button class="search-clear" :disabled="authBusy" @click="authAction('logout')">{{workspace?.uid?'账号与同步':'退出登录'}}</button>

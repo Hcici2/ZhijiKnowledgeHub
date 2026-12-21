@@ -64,6 +64,18 @@ export function importNew(current, incoming) {
     return false
   })
 }
+// Stable keyset pages keep note bodies out of account save responses.
+export async function accountPages(uid,since=-1) {
+  const rows=[]
+  let after=''
+  for(;;){
+    const page=await bridge.page({uid,after,since})
+    rows.push(...page.notes)
+    if(page.notes.length<64)return rows
+    if(page.after<=after)throw Error('分页游标无效')
+    after=page.after
+  }
+}
 export async function openStore() {
   if (native) {
     const state = await bridge.read()

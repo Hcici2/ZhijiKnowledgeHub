@@ -96,7 +96,8 @@ final class WorkspaceClient {
         LanObjects.sync(context,db,pref);
         JSONObject result=positions(db);
         long pending=android.database.DatabaseUtils.longForQuery(db,"SELECT (SELECT count(*) FROM lan_queue)+(SELECT count(*) FROM obj_queue)",null);
-        return result.put("pending",pending).put("applied",result.toString().equals(before.toString())?0:1)
+        boolean changed=before.getLong("checkpoint")!=result.getLong("checkpoint")||before.getLong("objects")!=result.getLong("objects");
+        return result.put("pending",pending).put("applied",changed?1:0)
             .put("conflicts",rpc("/conflicts",new JSONObject()).getJSONArray("items"));
     }
 }

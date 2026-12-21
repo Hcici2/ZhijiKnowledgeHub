@@ -106,5 +106,6 @@ class Route:
                     return await JSONResponse(dict(authenticated=True,needs_setup=False))(scope,receive,send)
                 if path.startswith(('/api/auth/','/api/sync','/api/account','/api/attachments/storage')):
                     return await JSONResponse({'detail':'账号模式不支持此本机操作'},status_code=403)(scope,receive,send)
-                return await active[1].app(scope,receive,send)
+                private_scope=dict(scope,workspace_authorized=active[1].DATA_DIR)
+                return await active[1].app(private_scope,receive,send)
         return await self.app(scope,receive,send)

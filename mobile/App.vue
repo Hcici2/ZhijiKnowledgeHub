@@ -2,7 +2,7 @@
 const workspace=window.zhWorkspace
 
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,sharedFilter,native } from './store.js'
+import { accountPages,openStore,writeNotes,exportNotes,importNew,tagList,selectNotes,sharedFilter,native } from './store.js'
 import { changedLines } from './deskTime.js'
 import { draftKey, useNoteDraft } from './noteDraft.js'
 import { createSyncCoordinator } from './syncCoordinator.js'
@@ -22,7 +22,7 @@ async function documents(op,extra={}){
   await run(async()=>{
     const raw=['backup','restore'].includes(op) ? localStorage.getItem(draftKey)||'' : ''
     const state=await vault.choose({op,id:current.value,draft:raw,...extra})
-    notes.value=state.notes
+    notes.value=workspace?.uid?await accountPages(workspace.uid):state.notes
     if(state.draft && op==='restore')await restoreDraft(state.draft)
     if(op==='attach'||op==='restore')notifyDataChanged('attachment')
     if(!state.draft || op!=='restore')message.value=op==='restore'?'资料已合并恢复':op==='backup'?'完整备份已导出':op==='attach'?'已添加附件':'附件已导出'
@@ -45,9 +45,22 @@ function collectUnused(){
 }
 const taskNote=ref('')
 function relatedTasks(){go('任务');taskNote.value=current.value}
+let checkpoint=-1
+function mergeNotes(changes){
+  const incoming=new Map(changes.map(n=>[n.id,n]))
+  const next=notes.value.map(n=>{
+    const changed=incoming.get(n.id)
+    incoming.delete(n.id)
+    return changed||n
+  })
+  notes.value=[...next,...incoming.values()]
+}
 async function reloadNotes(){
   const state=await vault.read()
-  notes.value=state.notes
+  if(workspace?.uid){
+    mergeNotes(await accountPages(workspace.uid,checkpoint))
+    checkpoint=state.checkpoint
+  }else notes.value=state.notes
   shared.value=state.shared||[]
   if(deskPage.value && !deskPage.value.isEditing?.())deskPage.value.refresh?.()
 }
@@ -117,7 +130,10 @@ function useSharedSearch(event) {
 }
 const categories=computed(()=>[...new Set([...active.value.map(n=>n.category).filter(Boolean),...sharedCategories.value])].sort())
 const tags=computed(()=>[...new Set(active.value.flatMap(n=>tagList(n.tags)))].sort())
-const results=computed(()=>selectNotes(notes.value,query.value,category.value,tag.value,order.value))
+const results=computed(()=>{
+  const rows=selectNotes(notes.value,query.value,category.value,tag.value,order.value)
+  return workspace?.uid?rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)):rows
+})
 const heading=computed(()=>page.value==='知识库'?'我的知识库':page.value)
 const date=t=>new Date(t).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})
 const fullDate=t=>new Date(t).toLocaleString('zh-CN')
@@ -182,7 +198,11 @@ onMounted(async()=>{
   window.zhijiBack=back
   try{
     const state=await openStore()
-    notes.value=state.notes;shared.value=state.shared||[];version.value=state.build ? state.version+' · '+state.build : state.version
+    if(workspace?.uid){
+      notes.value=await accountPages(workspace.uid)
+      checkpoint=state.checkpoint
+    }else notes.value=state.notes
+    shared.value=state.shared||[];version.value=state.build ? state.version+' · '+state.build : state.version
     if(native){
       try{const timerState=await vault.desk({op:"read"});if(timerState.due)message.value="有任务或计时已到提醒时间，请在任务页查看。"}catch{message.value="任务提醒暂未刷新，可到任务页重试。"}
       locked.value=(await vault.lockSetting({})).enabled
@@ -205,7 +225,8 @@ async function persist(rows, expectedNote) {
     expectedNote = rows.map(row => previous.get(row.id) ?? null)
   }
   const state = await writeNotes(rows,expectedNote)
-  notes.value = state.notes
+  if(state.changed)mergeNotes(state.changed)
+  else notes.value = state.notes
   if (state.shared) shared.value = state.shared
   notifyDataChanged('note')
 }
@@ -276,9 +297,9 @@ function submitSearch(){query.value=searchInput.value.value;searchInput.value.bl
 </template></header>
 <div v-if="message" class="message" role="status">{{message}}</div>
 <section class="scroll" :key="page" :class="{writing:!!draft}">
-<template v-if="page==='知识库'"><button class="entry" v-for="n in results" :key="n.id" @click="read(n)"><strong><MatchText :text="n.title||n.body.split('\n',1)[0]" :query="query" excerpt/></strong><span><MatchText :text="n.body" :query="query" excerpt/></span><small><MatchText :text="[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')" :query="query"/></small></button>
+<template v-if="page==='知识库'"><button class="entry" v-for="n in results" :key="n.id" @click="read(n)"><strong><span v-if="n.pinned">置顶 · </span><MatchText :text="n.title||n.body.split('\n',1)[0]" :query="query" excerpt/></strong><span><MatchText :text="n.body" :query="query" excerpt/></span><small><MatchText :text="[n.category,n.tags,date(n.updated)].filter(Boolean).join(' · ')" :query="query"/></small></button>
 <p v-if="ready&&!results.length">{{active.length?'没有匹配的笔记':'还没有笔记'}}</p><button v-if="!results.length&&(query||category||tag)" @click="clear">清除搜索与筛选</button></template>
-<article v-if="page==='阅读' && note"><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
+<article v-if="page==='阅读' && note"><button v-if="workspace?.uid" :disabled="busy" @click="run(()=>persist([{...note,pinned:note.pinned?0:1,updated:Date.now()}]))">{{note.pinned?'取消置顶':'置顶'}}</button><h2>{{note.title||note.body.split('\n')[0]}}</h2><small>{{[note.category,note.tags].filter(Boolean).join(' · ')}}</small><div class="body">{{note.body}}</div><small>创建{{note.createdEstimated?'（估算）':''}} {{fullDate(note.created)}}<br>修改 {{fullDate(note.updated)}}</small><template v-if="native"><h3>附件</h3><div v-for="f in note.files" :key="f.id" class="attachment"><button class="filename" @click="run(()=>vault.openAttachment({hash:f.hash,name:f.name}))">{{f.name}}</button><button @click="documents('saveFile',f)">导出</button><button @click="confirmDetach(f)">移除</button></div>
 <button @click="documents('attach')">添加附件</button> <button @click="historyView">历史版本</button> <button @click="relatedTasks">关联任务</button></template><p><button class="danger" @click="remove">移入回收站</button></p></article>
 <TimeDesk ref="deskPage" v-if="['任务','每日回顾'].includes(page)" :mode="page" :notes="active" :note-filter="taskNote" @clear-filter="taskNote=''" @read="read" @changed="notifyDataChanged('desk')"/>
 <Writer v-if="draft" ref="writer" :draft="draft" :categories="categories" :tags="tags" :templates="sharedTemplates" :disabled="busy"/>

@@ -115,7 +115,8 @@ final class LanSync {
             try(Cursor c=db.rawQuery("SELECT 1 FROM lan_queue WHERE uid=? LIMIT 1",new String[]{uid})){pending=c.moveToFirst();}
             if(!pending){
                 String raw=Vault.previous(db,uid);JSONObject note=raw==null?new JSONObject():new JSONObject(raw);
-                if(raw!=null&&!projection(note).toString().equals(d.toString()))Vault.remember(db,uid,raw);
+                // Account history arrives by its stable history ID. Do not duplicate it for every echoed revision.
+                if(WorkspaceClient.transfer.get()==null && raw!=null&&!projection(note).toString().equals(d.toString()))Vault.remember(db,uid,raw);
                 for(Iterator<String> k=d.keys();k.hasNext();){String key=k.next();note.put(key,d.get(key));}
                 db.execSQL("INSERT OR REPLACE INTO notes VALUES(?,?)",new Object[]{uid,note.toString()});
             }
@@ -231,7 +232,8 @@ final class LanSync {
     }
     static void download(Context ctx,SQLiteDatabase db,SharedPreferences pref,JSONObject doc)throws Exception{
         JSONArray files=doc.optJSONArray("files");if(files==null||files.length()==0)return;
-        File dir=new File(ctx.getCacheDir(),"lan-parts");if(!dir.exists()&&!dir.mkdir())throw new IOException("无法暂存附件");
+        WorkspaceClient active=WorkspaceClient.transfer.get();
+        File dir=new File(ctx.getCacheDir(),active==null?"lan-parts":"account-parts-"+active.uid);if(!dir.exists()&&!dir.mkdir())throw new IOException("无法暂存附件");
         for(int i=0;i<files.length();i++){
             String h=files.getJSONObject(i).getString("hash");if(!h.matches("[0-9a-f]{64}"))throw new IOException("附件摘要无效");
             try(Cursor c=db.rawQuery("SELECT 1 FROM media WHERE hash=? LIMIT 1",new String[]{h})){if(c.moveToFirst())continue;}
