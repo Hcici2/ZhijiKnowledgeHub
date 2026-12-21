@@ -17,7 +17,7 @@ from pip._vendor.packaging.requirements import Requirement
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 
-BACKEND = ('main', 'timer', 'local_auth', 'attachments', 'record_export', 'excel_export', 'sync_runtime', 'qr_local', 'account_client')
+BACKEND = ('main', 'timer', 'local_auth', 'attachments', 'record_export', 'excel_export', 'sync_runtime', 'qr_local', 'account_client', 'account_replica', 'workspaces')
 SYNC = ('blobs', 'conflicts', 'discover', 'journal', 'native_rows', 'objects', 'service')
 
 

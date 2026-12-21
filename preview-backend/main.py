@@ -55,6 +55,13 @@ async def lifespan(app):
         while True:
             try:
                 await asyncio.to_thread(tick)
+                if workspaces and workspaces.current:
+                    mod=workspaces.current[1]
+                    def account_tick():
+                        with mod.get_db() as conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            reconcile(conn,stamp(conn),int(time.time()))
+                    await asyncio.to_thread(account_tick)
             except sqlite3.Error:
                 logging.getLogger(__name__).exception("Unable to reconcile focus timer")
             await asyncio.sleep(1)
@@ -131,14 +138,20 @@ async def protect_browser_requests(request: Request, call_next):
 
 BASE_DIR = Path(__file__).resolve().parent
 
-DATA_DIR = Path(os.environ.get("ZHIJI_DATA_DIR", BASE_DIR / "data")).resolve()
+WORKSPACE = globals().get('WORKSPACE')
+DATA_DIR = WORKSPACE or Path(os.environ.get("ZHIJI_DATA_DIR", BASE_DIR / "data")).resolve()
 
 DB_PATH = DATA_DIR / "zhiji.db"
 
 # 如果 data 文件夹不存在，就自动创建
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-auth_router, require_session = build_auth(DATA_DIR)
-app.include_router(auth_router)
+if WORKSPACE:
+    # Only reachable via the ticket-checked private ASGI dispatcher.
+    def require_session():
+        return True
+else:
+    auth_router, require_session = build_auth(DATA_DIR)
+    app.include_router(auth_router)
 
 @app.post("/api/account", dependencies=[Depends(require_session)])
 def account_request(payload: dict):
@@ -150,6 +163,8 @@ def account_request(payload: dict):
 
 try:
     from sync_runtime import SyncRuntime, create_sync_router
+    if WORKSPACE:
+        raise RuntimeError("账号库禁用局域网服务")
     sync_runtime = SyncRuntime(DATA_DIR, DB_PATH)
     app.include_router(create_sync_router(sync_runtime, require_session))
 except Exception:
@@ -1544,3 +1559,9 @@ def import_templates(body: TemplateImport):
             else:
                 skipped += 1
     return {'imported': imported, 'skipped': skipped}
+
+workspaces=None
+if not WORKSPACE and not UPDATE_PROBE and (BASE_DIR/'account-endpoint.json').is_file():
+    from workspaces import Workspaces
+    workspaces=Workspaces(DATA_DIR,__file__,BASE_DIR/'account-endpoint.json')
+    workspaces.attach(app)
