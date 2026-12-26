@@ -161,7 +161,7 @@ function handleNav(id: NavPage) {
       <!-- 底部悬浮个人账号卡片（承接图 1 质感） -->
       <button
         type="button"
-        class="profile-card"
+        class="profile-card" aria-label="个人账号与同步"
         :class="{ active: isPageActive('account'), compact: collapsed }"
         :data-tooltip="collapsed ? `个人账号 · ${name}` : undefined"
         :title="collapsed ? `个人账号 · ${name}` : undefined"

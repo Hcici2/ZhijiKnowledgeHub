@@ -1,3 +1,4 @@
+import {getLocalTodayStr} from './utils/date'
 import type {Requester,Stats} from '../timer'
 export type Insights = {
   days:Record<string,number>
@@ -20,7 +21,7 @@ export async function snapshot(request:Requester, day:string,page:number,q:strin
   }
   const [data,library,stats]=await Promise.all([
     get('ui/insights?'+new URLSearchParams({day,page:String(page),q})),
-    get('settings/overview'), get('timer/stats?day='+day)
+    get('settings/overview'), get('timer/stats?day='+getLocalTodayStr())
   ])
   return {...data,library,stats}
 }

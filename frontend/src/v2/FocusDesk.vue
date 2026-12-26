@@ -74,5 +74,5 @@ form,fieldset{display:grid;gap:10px;min-width:0;max-width:100%;padding:0;border:
 .meter svg,.meter span{position:absolute}
 .meter svg{inset:0;width:100%;height:100%}
 .meter b{font:700 18px var(--zh-font-mono)}
-.meter span{top:61%;font-size:11px}
+.meter span{top:61%;font-size:12px}
 </style>

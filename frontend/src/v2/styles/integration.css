@@ -67,3 +67,4 @@
  .v2 .app-shell .recent-card.library-list-card{max-height:none}
  .v2 .main-area .content{padding-bottom:24px}
 }
+.v2 .search-input-wrap input::-webkit-search-cancel-button{display:none}

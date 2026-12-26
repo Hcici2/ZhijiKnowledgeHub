@@ -2,6 +2,7 @@
 <script setup lang="ts">
 
 
+import PortableArchive from './v2/PortableArchive.vue'
 import FocusDesk from './v2/FocusDesk.vue'
 import Overview from './v2/Overview.vue'
 import AppSidebar from './v2/components/AppSidebar.vue'
@@ -646,6 +647,7 @@ function restoreViewFilters(view: RecordView, resetFilters = false) {
 }
 
 function openView(view: RecordView, noteFilter?: { day: string } | { category: string } | { tag: string }, showAttachmentTrash = false) {
+  if(backupBusy.value){window.alert("请等待备份完成。");return}
   if (batchMoveBusy.value || v2TaskDirty.value) {if(v2TaskDirty.value)window.alert('请先保存或取消新待办。');return}
   if (taskBatchBusy.value || activeTaskRequests.value.size) return
   if (!detailOpen.value && editingTaskId.value !== null && !window.confirm('待办还有未保存的修改，确定离开吗？')) return
@@ -3704,7 +3706,7 @@ async function changeTask(task: NoteTask, remove = false) {
 }
 
 function isSyncDraftProtected(): boolean {
-  if(v2TaskDirty.value)return true
+  if(v2TaskDirty.value || backupBusy.value)return true
   if (editingId.value !== null || isSavingEdit.value) return true
   if (editingTaskId.value !== null) return true
   if (dailyReviewBusy.value) return true
@@ -3820,7 +3822,7 @@ const desktopVersion = ref('')
 onMounted(() => {
   if(nativeHost){
     Object.assign(window, {
-      zhijiDesktopDirty: () => hasUnsavedDrafts() || captureBusy.value || isSavingEdit.value || attachmentUploadBusy.value || templateEditing.value || editingTaskId.value !== null,
+      zhijiDesktopDirty: () => backupBusy.value || hasUnsavedDrafts() || captureBusy.value || isSavingEdit.value || attachmentUploadBusy.value || templateEditing.value || editingTaskId.value !== null,
       zhijiDesktopTimer: () => !timerHub.value ? 'unknown' : timerHub.value.active ? 'active' : 'idle',
       zhijiDesktopStop: () => { const hub=timerHub.value; if(hub?.active) void hub.action(hub.active.task_id,'stop') }
     })
@@ -4103,6 +4105,7 @@ onUnmounted(() => {
             </button>
             <button type="button" class="search-clear attachment-action" :disabled="backupBusy" @click="downloadDatabaseBackup(true)">下载笔记与附件 ZIP</button>
             <p v-if="useV2" class="section-description">ZIP 未加密，请妥善保管。先在空目录解压，按包内恢复说明在隔离副本中核对内容。切勿覆盖唯一资料。</p>
+            <PortableArchive v-if="useV2 && settingsGroup === '本地备份'" :request="recordsRequest" :busy="backupBusy" @working="value=>backupBusy=value" />
             <p v-if="backupMessage" class="search-result-tip" role="status">{{ backupMessage }}</p>
             <p v-if="backupError" class="search-error" role="alert">{{ backupError }}</p>
           </section>
