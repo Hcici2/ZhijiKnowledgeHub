@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import {onMounted,onUnmounted,ref,reactive} from 'vue'
+import {onMounted,onUnmounted,ref,reactive,watch,nextTick} from 'vue'
 const props=defineProps<{bridge?:(data:any)=>Promise<any>}>()
 const ctx=reactive({uid:'',name:'',device:'',ticket:'',status:'本地模式',open:show,wake:()=>schedule(),busy:()=>false,refresh:async()=>{}})
 const active=ref(false),modal=ref(false),working=ref(false),err=ref(''),name=ref(''),password=ref('')
 const devices=ref<any[]>([]),conflicts=ref<string[]>([]),detail=ref<any>(null),merge=ref('')
+const pending=ref<number|null>(null), lastConfirmed=ref('')
+const cover=ref<HTMLElement>()
+watch(modal,async visible=>{
+  if(props.bridge)return
+  const app=document.getElementById('app')
+  if(app)app.inert=visible
+  if(!visible){password.value='';return}
+  await nextTick()
+  cover.value?.focus({preventScroll:true})
+})
 let timer=0,wait=false,busy=false,again=false,backoff=900,stopped=false,dirty=false
 const raw=window.fetch.bind(window)
 async function api(op:string,payload:any={}){
@@ -68,10 +78,13 @@ async function exchange(){
   busy=true;again=false;ctx.status='正在同步'
   try{
     const r=await api('sync')
+    if(!props.bridge && (!Number.isSafeInteger(r.pending)||r.pending<0||!Array.isArray(r.conflicts)))throw Error('invalid sync response')
+    pending.value=r.pending
     conflicts.value=r.conflicts
     dirty=dirty||!!r.applied
     if(dirty&&!ctx.busy()){await ctx.refresh();dirty=false}
     ctx.status=conflicts.value.length?'存在冲突 '+conflicts.value.length:r.pending||again?'本地已保存 · 待同步':dirty?'等待刷新':'已同步'
+    if(ctx.status==='已同步')lastConfirmed.value=new Date().toLocaleString('zh-CN')
     backoff=900;busy=false
     if(r.pending||again||dirty)schedule(dirty?900:80)
     else void listen()
@@ -90,6 +103,9 @@ function namespaced(uid:string){
 }
 function wake(){if(!document.hidden)schedule(0)}
 onMounted(async()=>{
+  // The desktop exit guard is installed by App only after a space is open.
+  if(!props.bridge && !active.value)
+    (window as any).zhijiDesktopDirty=()=>working.value || !!password.value
   try{
     const state=await api('load')
     if(state.uid){
@@ -103,7 +119,7 @@ onMounted(async()=>{
         headers.set('X-Zhiji-Ticket',ctx.ticket)
         const result=await raw(input,{...init,headers})
         if(result.ok&&init?.method&&!['GET','HEAD'].includes(init.method.toUpperCase())){
-          ctx.status='本地已保存';schedule()
+          ctx.status='本地已保存';pending.value=null;schedule()
         }
         return result
       }
@@ -116,12 +132,12 @@ onMounted(async()=>{
     schedule(350)
   }catch{err.value='本机资料库未打开，请关闭后重试。';modal.value=true}
 })
-onUnmounted(()=>{stopped=true;clearTimeout(timer);window.removeEventListener('online',wake);document.removeEventListener('visibilitychange',wake)})
+onUnmounted(()=>{if(!props.bridge)document.getElementById('app')?.removeAttribute('inert');stopped=true;clearTimeout(timer);window.removeEventListener('online',wake);document.removeEventListener('visibilitychange',wake)})
 </script>
 <template>
 <slot v-if="active"/>
 <Teleport to="body">
-<div v-if="modal" class="hub-cover" @keydown.esc.stop="active&&(modal=false)">
+<div v-if="modal" ref="cover" tabindex="-1" class="hub-cover" @keydown.esc.stop="active&&(modal=false)">
 <section role="dialog" aria-label="账号与同步" aria-modal="true" class="hub-panel">
 <div class="top"><strong>知己 · {{ctx.uid?'账号与同步':'登录'}}</strong><button v-if="active" @click="modal=false">返回</button></div>
 <p v-if="err" role="alert">{{err}}</p>
@@ -135,6 +151,7 @@ onUnmounted(()=>{stopped=true;clearTimeout(timer);window.removeEventListener('on
 </form>
 <template v-else>
 <h2>{{ctx.name}}</h2><p role="status">{{ctx.status}}</p>
+<p v-if="!bridge">本次打开后最近同步成功 · {{lastConfirmed||'尚未确认'}}<br>最近核对待发送 · {{pending??'未知'}}</p>
 <div v-if="conflicts.length"><strong>待处理冲突</strong>
 <button v-for="(id,i) in conflicts" :key="id" @click="act('conflicts',{id})">比较版本 {{i+1}}</button>
 <div v-if="detail"><p>当前版本 · {{detail.current?.title||detail.current?.day||'记录'}} {{detail.current?.body}}</p>

@@ -30,3 +30,40 @@
 @media(min-width:769px) and (max-width:960px){.v2 .app-shell .main-area{padding:0}}
 .v2 .app-shell .slices button.zh-filter-chip{padding-inline:6px}
 .v2 .core-split .library-index-footer button{display:none}
+
+.v2 .hub-cover{background:var(--zh-sidebar-grad);color:var(--zh-ink);font-family:var(--zh-font)}
+.v2 .hub-cover .hub-panel{box-shadow:var(--zh-shadow-card);border-radius:var(--zh-radius-lg);background:var(--zh-panel);padding:28px}
+.v2 .hub-cover .hub-panel :is(input,button,textarea){background:var(--zh-field);border-color:var(--zh-border-strong);max-width:100%}
+.v2 .hub-cover .hub-panel button.primary{background:var(--zh-accent-deep);color:var(--zh-panel)}
+.v2 .hub-cover .hub-panel p{color:var(--zh-ink-secondary)}
+.v2 .hub-cover .hub-panel form label{display:block;margin-top:14px}
+
+.v2 .app-shell .upload-v2{position:relative;overflow:hidden;cursor:pointer}
+.v2 .upload-v2 input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.v2 .upload-v2:focus-within{outline:2px solid var(--zh-focus)}
+.v2 .app-shell .recent-card :is(.settings-section-nav,.task-controls,.task-filter-row,.task-overview,.file-toolbar,.attachment-row,.task-row,.settings-panel,.library-record-layout){min-width:0;max-width:100%}
+.v2 .app-shell :is(.record-time,.record-meta,.note-toolbar-text,.note-meta,.note-section summary,.reader-properties button,.note-link-section summary,.links-title,.search-clear,.file-details summary,.settings-page .section-description){color:var(--zh-ink-secondary)}
+.v2 .app-shell .settings-section-nav button{border-radius:var(--zh-radius-md);padding:9px 13px}
+.v2 .app-shell .settings-section-nav button[aria-current=page]{background:var(--zh-selected);color:var(--zh-accent-deep)}
+.v2 .settings-page .settings-panel{background:var(--zh-panel);border-radius:var(--zh-radius-lg)}
+.v2 .app-shell .settings-page .settings-section h2{font-size:18px;margin-bottom:12px}
+.v2 .main-area .file-entry{border-color:var(--zh-border);border-radius:var(--zh-radius-md)}
+.v2 .app-shell .file-entry .file-tile{background:var(--zh-field);border-radius:var(--zh-radius-md)}
+.v2 .app-shell .topbar-right .create-menu{min-width:min(314px,90vw)}
+.v2 .app-shell .record-heading button{text-decoration:none}
+.v2 .app-shell :is(.note-detail-dialog,.links-dialog,.auth-card,.task-controls,.library-filters) :is(input:not([type=checkbox]):not([type=radio]),select,textarea){color:var(--zh-ink);border-color:var(--zh-border-strong)}
+.v2 .app-shell :is(.record-tag,.record-category,.task-priority:not(.urgent)){background:var(--zh-field);color:var(--zh-ink-secondary)}
+.v2 .app-shell :is(.task-row,.note-reader-toolbar,.reader-actions,.record-item,.related-section,.links-toolbar,.task-controls){border-color:var(--zh-divider)}
+.v2[data-theme=dark] :is(.app-shell,.hub-panel,.links-dialog,.auth-card) :is(summary,.note-toolbar-text,.section-description,.note-meta,.record-tag,.tag-filter,.task-source,.task-due,.reader-actions button,.edit-form label,.attachment-action,.settings-section label,.settings-section p,.linked-note-title,.record-date,.note-properties,.note-reader-main :is(button,span,small,time)){color:var(--zh-ink-secondary)}
+.v2[data-theme=dark] :is(.app-shell,.links-dialog,.auth-card) :is(.record-more-actions,.note-share-actions,.reader-actions,.capture-card,.attachment-preview,.attachment-folder-picker,.search-toolbar,.advanced-filters,.edit-form,.links-section,.settings-section,.settings-section-nav,.task-group,.attachment-list,.task-row,.file-entry,.task-controls,.task-overview,.capture-footer,.task-batch-bar,.task-editor,.note-reader-toolbar,.note-reader-main,.record-body,.search-clear,.note-toolbar-text,.library-segment,.task-form,.timer-dialog,.record-action-button,.task-actions,.record-tag,.reader-attributes,.capture-note-fields,.formatted-editor,.template-panel,textarea,select,input:not([type=checkbox]):not([type=radio])){background-color:var(--zh-panel);color:var(--zh-ink);border-color:var(--zh-border-strong)}
+.v2[data-theme=dark] .app-shell .task-overdue{color:var(--zh-danger)}
+.v2[data-theme=dark] .app-shell .note-reader-main :is(.submit-button,.search-submit){background:var(--zh-accent-deep);color:var(--zh-panel)}
+@media(max-width:760px){
+ .v2 .app-shell .recent-card .settings-section-nav{display:flex;flex-wrap:wrap;gap:4px}
+ .v2 .app-shell .settings-section-nav button{font-size:13px;padding:7px 9px}
+ .v2 .app-shell .task-meta,.v2 .app-shell .task-actions{flex-wrap:wrap}
+ .v2 .app-shell .library-card .recent-heading{display:flex;justify-content:space-between;flex-wrap:wrap}
+ .v2 .app-shell .library-card .library-record-layout{overflow:visible}
+ .v2 .app-shell .recent-card.library-list-card{max-height:none}
+ .v2 .main-area .content{padding-bottom:24px}
+}

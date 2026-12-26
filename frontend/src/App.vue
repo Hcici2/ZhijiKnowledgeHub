@@ -2,6 +2,8 @@
 <script setup lang="ts">
 
 
+import FocusDesk from './v2/FocusDesk.vue'
+import Overview from './v2/Overview.vue'
 import AppSidebar from './v2/components/AppSidebar.vue'
 import AppTopbar from './v2/components/AppTopbar.vue'
 import ZhIcon from './v2/components/ZhIcon.vue'
@@ -122,13 +124,14 @@ const backupBusy = ref(false)
 const backupMessage = ref('')
 const backupError = ref('')
 
-async function downloadDatabaseBackup() {
+async function downloadDatabaseBackup(full=false) {
   if (backupBusy.value) return
   backupBusy.value = true
   backupMessage.value = ''
   backupError.value = ''
   try {
-    await downloadFile('/api/settings/backup', '知己数据备份.sqlite3')
+    if(full) await downloadFile('/api/settings/full-backup','知己完整备份.zip')
+    else await downloadFile('/api/settings/backup', '知己数据备份.sqlite3')
     if (authState.value === 'ready') backupMessage.value = '备份已生成，请在浏览器下载列表中查看。'
   } catch {
     if (authState.value === 'ready') backupError.value = '备份失败，请重试。'
@@ -185,6 +188,7 @@ function resetAuthForm() {
 }
 
 function showLogin() {
+  if(useV2)v2Panel.value="home"
   syncWatcher.stop()
   ++latestRequest
   readerOrigin = undefined
@@ -567,12 +571,13 @@ function categoryChanged() {
 }
 const activeView = ref<RecordView>('library')
 const drawer = ref(false)
-const v2Panel = ref<NavPage | null>(null)
+const v2Panel = ref<NavPage | null>(useV2?'home':null)
 const v2Page = computed<NavPage>(() => v2Panel.value ?? ({
   library:'knowledge',inbox:'knowledge',pinned:'knowledge',recent:'knowledge',web:'bookmarks',
   attachments:'attachments',tasks:'focus',trash:'trash',settings:'settings'
 } as const)[activeView.value])
 const v2Cards = ref(false)
+const v2TaskDirty=ref(false)
 function changeInterface(){
   if(isSyncDraftProtected() || hasUnsavedDrafts() || captureBusy.value || attachmentUploadBusy.value ||
      taskBatchBusy.value || batchMoveBusy.value || activeTaskRequests.value.size || changingPassword.value){
@@ -582,14 +587,23 @@ function changeInterface(){
   switchUI()
 }
 function navigateV2(id:NavPage) {
-  if (id==='account' && workspace) {workspace.open();return}
+  if (id==='account' && workspace) {drawer.value=false; workspace.open();return}
+  if(['home','analytics','reviews'].includes(id)){
+    if(taskBatchBusy.value || batchMoveBusy.value || activeTaskRequests.value.size || isSyncDraftProtected()){
+      window.alert('请先完成当前编辑或批量操作。');return
+    }
+    if(detailOpen.value && !closeActiveReader(false))return
+    drawer.value=false
+    v2Panel.value=id
+    return
+  }
   const routes:Partial<Record<NavPage, RecordView>> = {knowledge:'library',bookmarks:'web',focus:'tasks',settings:'settings',trash:'trash',attachments:'attachments',account:'settings'}
   if(id==='account')settingsGroup.value='账户与安全'
   void openView(routes[id] ?? 'library')
 }
 async function createV2(id:'knowledge'|'reviews'|'focus'){
   if(id==='focus'){navigateV2('focus');return}
-  if(id==='reviews'){await openView('library',{day:localDateKey()}); if(calendarVisible.value)await openDailyReview();return}
+  if(id==='reviews'){navigateV2('reviews');if(v2Panel.value==='reviews')await reviewFromV2(localDateKey());return}
   if(activeView.value!=='library' || v2Panel.value) await openView('library')
   if(activeView.value==='library' && !v2Panel.value && editingId.value===null) await openCapture()
 }
@@ -632,7 +646,7 @@ function restoreViewFilters(view: RecordView, resetFilters = false) {
 }
 
 function openView(view: RecordView, noteFilter?: { day: string } | { category: string } | { tag: string }, showAttachmentTrash = false) {
-  if (batchMoveBusy.value) return
+  if (batchMoveBusy.value || v2TaskDirty.value) {if(v2TaskDirty.value)window.alert('请先保存或取消新待办。');return}
   if (taskBatchBusy.value || activeTaskRequests.value.size) return
   if (!detailOpen.value && editingTaskId.value !== null && !window.confirm('待办还有未保存的修改，确定离开吗？')) return
   if (detailOpen.value && !closeActiveReader(false)) return
@@ -1122,6 +1136,15 @@ async function insertReviewOutline() {
   if (inserted && reviewOutlineMenu.value) reviewOutlineMenu.value.open = false
 }
 
+async function reviewFromV2(day:string) {
+  if(reviewDialog.value?.open || dailyReviewBusy.value || dailyReviewLoading.value)return
+  selectedDay.value=day
+  todayKey.value=localDateKey()
+  await nextTick()
+  if(!calendarVisible.value || !dailyReviewLoading.value)void loadDailyReview(day)
+  await openDailyReview()
+}
+
 async function openDailyReview() {
   reviewEditing.value = false
   if (!(selectedDay.value in dailyReviewSaved.value) && !dailyReviewLoading.value) {
@@ -1310,11 +1333,11 @@ async function saveReviewForDay(forceOverwrite = false) {
       syncDeferredNotice.value = ''
       storeReviewDraft(day, content)
       if (content) reviewEditing.value = false
-      if (calendarVisible.value && selectedDay.value === day) dailyReviewStatus.value = '回顾已保存。'
+      if ((calendarVisible.value || reviewDialog.value?.open) && selectedDay.value === day) dailyReviewStatus.value = '回顾已保存。'
       void syncWatcher.flushDeferredRefresh()
     }
   } catch (error) {
-    if (calendarVisible.value && selectedDay.value === day && authState.value === 'ready') {
+    if ((calendarVisible.value || reviewDialog.value?.open) && selectedDay.value === day && authState.value === 'ready') {
       dailyReviewError.value = error instanceof Error && error.message ? error.message : '保存回顾失败，请重试。'
     }
   } finally {
@@ -1323,6 +1346,7 @@ async function saveReviewForDay(forceOverwrite = false) {
 }
 
 function handleReviewDialogClosed() {
+  if(v2Panel.value)timerRevision.value++
   reviewEditing.value = false
   if (!dailyReviewChanged.value) {
     reviewRemoteConflict.value = null
@@ -1346,8 +1370,8 @@ function reviewShortcut(event: KeyboardEvent) {
 }
 
 watch([calendarVisible, selectedDay], ([visible, day]) => {
-  if (visible && authState.value === 'ready') void loadDailyReview(day)
-  else ++latestReviewRequest
+  if ((visible || reviewDialog.value?.open) && authState.value === 'ready') void loadDailyReview(day)
+  else {++latestReviewRequest;dailyReviewLoading.value=false}
 })
 
 const batchMoveIsActive = ref(false)
@@ -1799,6 +1823,29 @@ function queueExistingAttachments(files: NoteAttachment[], noteId: number | null
   attachmentUploadStatus.value = '保存笔记后，所选附件会关联到这篇笔记。'
 }
 
+async function uploadIndependent(event: Event) {
+  const input=event.target as HTMLInputElement
+  const files=Array.from(input.files??[])
+  input.value=''
+  if(!files.length||attachmentUploadBusy.value)return
+  attachmentUploadBusy.value=true
+  let saved=0
+  try{
+    for(const file of files){
+      if(authState.value!=='ready')break
+      try{
+        if(file.size>250*1024*1024) continue
+        await attachmentRequest('/api/attachments?name='+encodeURIComponent(file.name),{method:'POST',body:file})
+        saved++
+      }catch{ /* keep the successful subset, report partial completion below */ }
+    }
+    if(authState.value==='ready' && activeView.value==='attachments'){
+      await loadAttachmentLibrary()
+      attachmentActionMessage.value='已保存 '+saved+' / '+files.length+' 份独立附件。'+(saved===files.length?'':'部分上传失败，请检查文件和空间后重试。')
+    }
+  }finally{attachmentUploadBusy.value=false}
+}
+
 async function uploadNoteAttachments(event: Event, noteId: number | null = null) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
@@ -2139,6 +2186,7 @@ async function addRecord() {
     captureCategory.value = '待整理'
     captureDialog.value?.close()
     recordActionStatus.value = '笔记已保存。'
+    if(v2Panel.value)timerRevision.value++
     if (calendarVisible.value) {
       todayKey.value = localDateKey()
       selectedDay.value = noteDate ?? todayKey.value
@@ -2185,7 +2233,7 @@ function clearAllEditDrafts() {
 }
 
 function hasUnsavedDrafts() {
-  if (hasCaptureDraft.value || hasStoredCaptureDraft.value || editDraftIds.value.size ||
+  if (v2TaskDirty.value || hasCaptureDraft.value || hasStoredCaptureDraft.value || editDraftIds.value.size ||
       (editingId.value !== null && editDraftBase.value !== JSON.stringify(editDraftFields())) ||
       Object.values(editAttachmentQueue.value).some(files => files.length) ||
       Object.entries(dailyReviewDrafts.value).some(([day, draft]) => draft.trim() !== (dailyReviewSaved.value[day] ?? ''))) return true
@@ -2398,8 +2446,8 @@ async function saveEdit(recordId: number, forceOverwrite = false) {
     editRemoteConflict.value = null
     syncDeferredNotice.value = ''
     readerRemoteDeleted.value = false
-    clearEditDraft(recordId)
     cancelEdit()
+    clearEditDraft(recordId)
     const detail = linkedRecord.value?.id === recordId ? loadLinkRecord(recordId, true) : undefined
     await Promise.all([loadRecords(), loadCategories(), detail])
 
@@ -3399,7 +3447,7 @@ async function focusLibrarySearch(event?: KeyboardEvent) {
   if ((event && (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || event.isComposing)) ||
       authState.value !== 'ready' || captureDialog.value?.open || linkDialog.value?.open || historyDialog.value?.open) return
   event?.preventDefault()
-  if (activeView.value !== 'library' || v2Panel.value) void openView('library')
+  if (activeView.value !== 'library' || v2Panel.value) { void openView('library'); if(calendarVisible.value) void changeLibraryMode('list') }
   else if (calendarVisible.value) void changeLibraryMode('list')
   await nextTick()
   librarySearchInput.value?.focus()
@@ -3656,6 +3704,7 @@ async function changeTask(task: NoteTask, remove = false) {
 }
 
 function isSyncDraftProtected(): boolean {
+  if(v2TaskDirty.value)return true
   if (editingId.value !== null || isSavingEdit.value) return true
   if (editingTaskId.value !== null) return true
   if (dailyReviewBusy.value) return true
@@ -3682,7 +3731,7 @@ async function applySilentSyncRefresh() {
     jobs.push(loadAttachmentLibrary())
   } else {
     jobs.push(loadRecords(undefined, true), loadCategories())
-    if (calendarVisible.value && !reviewEditing.value && !dailyReviewChanged.value) {
+    if ((calendarVisible.value || reviewDialog.value?.open) && !reviewEditing.value && !dailyReviewChanged.value) {
       jobs.push(loadDailyReview(selectedDay.value, true))
     }
   }
@@ -3913,7 +3962,10 @@ onUnmounted(() => {
           <button class="submit-button" :disabled="authBusy">保存密码</button>
         </form>
         <p v-if="authError" class="search-error" role="alert">{{ authError }}</p>
-        <section v-if="activeView === 'settings'" class="recent-card settings-page">
+        <Overview v-if="useV2 && v2Panel" :key="v2Panel" :mode="v2Panel" :request="recordsRequest" :revision="timerRevision"
+          @navigate="navigateV2" @review="reviewFromV2" @calendar="day=>openView('library',{day})"
+          @category="category=>openView('library',{category})" />
+        <section v-else-if="activeView === 'settings'" class="recent-card settings-page">
           <h1>{{ useV2 ? '设置中心' : '设置' }}</h1>
           <nav class="settings-section-nav" aria-label="设置分类">
             <button v-for="label in settingsGroups" :key="label" type="button" :aria-current="settingsGroup === label ? 'page' : undefined" @click="settingsGroup = label">{{ label }}</button>
@@ -4046,10 +4098,11 @@ onUnmounted(() => {
           <section class="settings-section" v-show="settingsGroup === '本地备份'">
             <h2 id="settings-backup">本地备份</h2>
             <p class="section-description">下载含笔记、待办、每日回顾、历史版本和关联的 SQLite 数据库副本。</p>
-            <button type="button" class="search-clear" :disabled="backupBusy" @click="downloadDatabaseBackup">
+            <button type="button" class="search-clear" :disabled="backupBusy" @click="downloadDatabaseBackup()">
               {{ backupBusy ? '正在生成…' : '下载 SQLite 备份' }}
             </button>
-            <a class="search-clear attachment-action" href="/api/settings/full-backup" target="_blank" rel="noopener">下载笔记与附件 ZIP</a>
+            <button type="button" class="search-clear attachment-action" :disabled="backupBusy" @click="downloadDatabaseBackup(true)">下载笔记与附件 ZIP</button>
+            <p v-if="useV2" class="section-description">ZIP 未加密，请妥善保管。先在空目录解压，按包内恢复说明在隔离副本中核对内容。切勿覆盖唯一资料。</p>
             <p v-if="backupMessage" class="search-result-tip" role="status">{{ backupMessage }}</p>
             <p v-if="backupError" class="search-error" role="alert">{{ backupError }}</p>
           </section>
@@ -4077,8 +4130,11 @@ onUnmounted(() => {
         <!-- 最近记录 -->
         <section v-else-if="activeView === 'attachments' || (activeView === 'trash' && attachmentTrashVisible)" class="recent-card module-surface attachment-page">
           <header class="recent-heading">
-            <div class="library-heading"><h1>{{ attachmentTrashVisible ? '回收站' : '附件库' }}</h1><p class="section-description">{{ visibleAttachments.length }} 个文件</p></div>
+            <div class="library-heading"><h1>{{ attachmentTrashVisible ? '回收站' : useV2?'附件管理':'附件库' }}</h1><p class="section-description">{{ visibleAttachments.length }} 个文件</p></div>
             <div class="settings-fields">
+              <label v-if="useV2 && !attachmentTrashVisible" class="zh-btn-primary upload-v2"><ZhIcon name="upload" :size="16"/>{{attachmentUploadBusy?'上传中…':'上传附件'}}
+                <input type="file" multiple aria-label="上传独立附件" :disabled="attachmentUploadBusy" @change="uploadIndependent"/>
+              </label>
               <button v-if="!attachmentTrashVisible" type="button" class="search-clear" :aria-pressed="attachmentGrid"
                 @click="attachmentGrid = !attachmentGrid">{{ attachmentGrid ? '切换为列表' : '切换为网格' }}</button>
               <button v-if="!attachmentTrashVisible" type="button" class="search-clear" :aria-pressed="attachmentBatchMode"
@@ -4182,7 +4238,7 @@ onUnmounted(() => {
         <section v-else-if="activeView === 'tasks'" class="recent-card module-surface tasks-page">
           <header class="recent-heading">
             <div class="library-heading">
-              <h1>待办事项</h1>
+              <h1>{{useV2?'待办与专注':'待办事项'}}</h1>
               <p v-if="!tasksLoading && !tasksLoadError" class="section-description">{{ pendingTasksCount }} 项待完成</p>
             </div>
             <div class="library-segment" aria-label="待办状态">
@@ -4191,6 +4247,8 @@ onUnmounted(() => {
               <button type="button" :aria-pressed="taskFilter === 'all'" :disabled="taskBatchBusy || editingTaskId !== null" @click="taskFilter = 'all'">全部</button>
             </div>
           </header>
+          <FocusDesk v-if="useV2" :request="recordsRequest" :active="timerHub?.active" :display="timerHub?.display"
+            @details="(id,title)=>timerHub?.open(id,title)" @saved="loadTasks()" @busy="value=>v2TaskDirty=value" />
           <div v-if="!tasksLoadError" class="task-overview">
             <div><strong>{{ pendingTasksCount }}</strong><span>待完成</span></div>
             <div><strong :class="{ 'task-overdue': overdueTasksCount }">{{ overdueTasksCount }}</strong><span>已逾期</span></div>

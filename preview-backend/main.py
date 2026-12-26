@@ -1058,6 +1058,39 @@ def rename_category(category: CategoryRename):
     return {"name": name}
 
 
+@app.get("/api/ui/insights", dependencies=[Depends(require_session)])
+def ui_insights(day: date, page: Annotated[int, Query(ge=1, le=100000)] = 1,
+                q: Annotated[str, Query(max_length=120)] = ""):
+    """Read this workspace only. Never load full notes or all review bodies."""
+    key = day.isoformat()
+    with get_db() as conn:
+        conn.execute("BEGIN")
+        days = conn.execute(f"""
+            SELECT {RECORD_DATE_SQL} AS day, COUNT(*) AS total FROM records
+            WHERE deleted_at IS NULL AND substr({RECORD_DATE_SQL},1,4)=?
+            GROUP BY day""", (key[:4],)).fetchall()
+        categories = conn.execute("""
+            SELECT category, COUNT(*) AS total FROM records WHERE deleted_at IS NULL
+            GROUP BY category ORDER BY total DESC, category LIMIT 8""").fetchall()
+        reviews = conn.execute("""
+            SELECT day,substr(content,1,240) AS excerpt, length(content) AS size
+            FROM daily_reviews WHERE content<>'' AND
+            (instr(lower(content),lower(?))>0 OR instr(day,?)>0)
+            ORDER BY day DESC LIMIT 13 OFFSET ?""", (q, q, (page-1)*12)).fetchall()
+        featured = conn.execute("SELECT substr(content,1,420) FROM daily_reviews WHERE day=?", (key,)).fetchone()
+        due = """ FROM note_tasks t LEFT JOIN records r ON r.id=t.record_id
+                  WHERE t.deleted_at IS NULL AND (t.record_id IS NULL OR r.deleted_at IS NULL)"""
+        counts = conn.execute("SELECT count(*),count(t.completed_at)" + due).fetchone()
+        tasks = conn.execute("SELECT t.title,t.due_date" + due + """
+            AND t.completed_at IS NULL ORDER BY t.due_date IS NULL, t.due_date,
+            t.priority DESC, t.id DESC LIMIT 3""").fetchall()
+        total = conn.execute("SELECT count(*) FROM daily_reviews WHERE content<>''").fetchone()[0]
+        return dict(days={r["day"]:r["total"] for r in days},
+                    categories=[dict(r) for r in categories], reviews=[dict(r) for r in reviews[:12]],
+                    more=len(reviews)>12, featured=featured[0] if featured else "",
+                    total=total, tasks=[dict(r) for r in tasks], taskCount=counts[0], done=counts[1])
+
+
 @app.get("/api/settings/overview", dependencies=[Depends(require_session)])
 def settings_overview():
     with get_db() as conn:
