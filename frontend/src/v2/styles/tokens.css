@@ -1,0 +1,195 @@
+/* 知己 ZHIJI · UI V2.0 Design Tokens
+ * 延续森林绿/牛油果绿主色、浅薄荷与暖白层次、柔和弥散阴影，
+ * 并统一间距、字号字重、层级、弹窗、状态反馈及完整浅色/深色主题。
+ */
+
+:root {
+  color-scheme: light;
+
+  /* 品牌主色（森林/牛油果绿） */
+  --zh-accent: #52a366;
+  --zh-accent-hover: #449157;
+  --zh-accent-deep: #327543;
+  --zh-accent-soft: #eaf6ed;
+  --zh-accent-soft-hover: #daf0e0;
+  --zh-accent-ring: rgba(82, 163, 102, 0.24);
+  --zh-accent-glow: 0 8px 22px -4px rgba(82, 163, 102, 0.36);
+
+  /* 画布与容器层次（三层材质分家：内容卡不透明、浮层细腻毛玻璃） */
+  --zh-bg: #f8faf8;
+  --zh-panel: #ffffff;
+  --zh-panel-elevated: #ffffff;
+  --zh-glass-bg: rgba(255, 255, 255, 0.84);
+  --zh-glass-rim: rgba(255, 255, 255, 0.72);
+  --zh-sidebar: #eaf4ec;
+  --zh-sidebar-grad: linear-gradient(180deg, #e2f1e5 0%, #edf6ee 45%, #f5f8f4 100%);
+  --zh-topbar-bg: rgba(248, 250, 248, 0.86);
+  --zh-field: #f3f6f4;
+  --zh-field-hover: #ebf1ed;
+  --zh-tile-muted: #f2f4f3;
+  --zh-selected: #eaf6ed;
+  --zh-hover: #f1f6f2;
+
+  /* 文字色阶 */
+  --zh-ink: #1d2520;
+  --zh-ink-secondary: #4a564f;
+  --zh-muted: #75827b;
+  --zh-subtle: #9eaaa3;
+  --zh-on-accent: #ffffff;
+
+  /* 语义与边框 */
+  --zh-border: rgba(29, 55, 38, 0.08);
+  --zh-border-strong: rgba(29, 55, 38, 0.15);
+  --zh-divider: rgba(29, 55, 38, 0.068);
+  --zh-danger: #cf4e41;
+  --zh-danger-soft: #fdeeed;
+  --zh-warning: #c87e22;
+  --zh-warning-soft: #fef5e7;
+  --zh-info: #3a6db8;
+  --zh-info-soft: #ecf3ff;
+  --zh-focus: var(--zh-accent);
+
+  /* 柔和弥散阴影与弹性微动效曲线 */
+  --zh-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --zh-ease-tactile: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --zh-shadow-xs: 0 2px 8px -2px rgba(24, 52, 34, 0.055);
+  --zh-shadow-card: 0 10px 30px -12px rgba(24, 52, 34, 0.075), 0 2px 8px -2px rgba(24, 52, 34, 0.035);
+  --zh-shadow-card-hover: 0 18px 40px -14px rgba(24, 52, 34, 0.125), 0 4px 14px -2px rgba(24, 52, 34, 0.048);
+  --zh-shadow-pill: 0 4px 14px -3px rgba(24, 52, 34, 0.09);
+  --zh-overlay-shadow: 0 24px 60px -16px rgba(18, 38, 25, 0.22);
+
+  /* 适度点缀渐变（调淡柔和，久看不刺眼） */
+  --zh-grad-hero: radial-gradient(circle at 92% 10%, rgba(145, 217, 162, 0.22) 0%, rgba(226, 246, 230, 0.10) 44%, #ffffff 78%);
+  --zh-grad-mint: radial-gradient(circle at 90% 88%, rgba(118, 204, 140, 0.24) 0%, rgba(196, 236, 205, 0.14) 46%, #f5fbf6 100%);
+  --zh-grad-lavender: radial-gradient(circle at 12% 94%, rgba(118, 134, 240, 0.16) 0%, rgba(176, 192, 252, 0.12) 44%, #f7f9ff 100%);
+  --zh-grad-cloud: linear-gradient(125deg, #f2faf4 0%, #f6f8fc 52%, #f1f4ff 100%);
+
+  /* 热力图 / 打卡五级色阶 */
+  --zh-heat-0: #eef2ef;
+  --zh-heat-1: #d2edd8;
+  --zh-heat-2: #9ad6a8;
+  --zh-heat-3: #66b97a;
+  --zh-heat-4: #449659;
+
+  /* 分类胶囊配色 */
+  --zh-tag-green-bg: #eaf6ed;
+  --zh-tag-green-fg: #327543;
+  --zh-tag-teal-bg: #e7f5f3;
+  --zh-tag-teal-fg: #26736a;
+  --zh-tag-purple-bg: #f1efff;
+  --zh-tag-purple-fg: #5c4cb8;
+  --zh-tag-blue-bg: #eaf3ff;
+  --zh-tag-blue-fg: #2c65a6;
+  --zh-tag-amber-bg: #fef4e6;
+  --zh-tag-amber-fg: #a16216;
+
+  /* 间距与布局尺度 */
+  --zh-space-1: 4px;
+  --zh-space-2: 8px;
+  --zh-space-3: 12px;
+  --zh-space-4: 16px;
+  --zh-space-5: 20px;
+  --zh-space-6: 24px;
+  --zh-space-8: 32px;
+
+  --zh-nav-width: 232px;
+  --zh-nav-collapsed: 72px;
+  --zh-topbar-height: 62px;
+  --zh-mobile-bar-height: 62px;
+
+  /* 圆角体系 */
+  --zh-radius-sm: 8px;
+  --zh-radius-md: 12px;
+  --zh-radius-lg: 18px;
+  --zh-radius-xl: 22px;
+  --zh-radius-pill: 9999px;
+
+  /* 层级体系 */
+  --zh-z-topbar: 20;
+  --zh-z-sidebar: 30;
+  --zh-z-popover: 45;
+  --zh-z-modal: 60;
+  --zh-z-command: 70;
+  --zh-z-toast: 90;
+
+  /* 排版体系 */
+  --zh-font: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --zh-font-mono: ui-monospace, "SFMono-Regular", "Cascadia Code", Consolas, monospace;
+  --zh-title-xl: 24px;
+  --zh-title-lg: 19px;
+  --zh-title-md: 16px;
+  --zh-body: 15.5px;
+  --zh-body-lh: 1.82;
+  --zh-ui: 13.5px;
+  --zh-meta: 12px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --zh-accent: #5bbf74;
+  --zh-accent-hover: #6dcd85;
+  --zh-accent-deep: #8ee0a2;
+  --zh-accent-soft: rgba(91, 191, 116, 0.16);
+  --zh-accent-soft-hover: rgba(91, 191, 116, 0.24);
+  --zh-accent-ring: rgba(91, 191, 116, 0.30);
+  --zh-accent-glow: 0 8px 22px -4px rgba(72, 178, 100, 0.32);
+
+  --zh-bg: #0f1411;
+  --zh-panel: #161d19;
+  --zh-panel-elevated: #1d2621;
+  --zh-glass-bg: rgba(24, 33, 28, 0.84);
+  --zh-glass-rim: rgba(214, 242, 223, 0.12);
+  --zh-sidebar: #131c17;
+  --zh-sidebar-grad: linear-gradient(180deg, #16241b 0%, #121a15 48%, #101613 100%);
+  --zh-topbar-bg: rgba(15, 20, 17, 0.86);
+  --zh-field: #1e2722;
+  --zh-field-hover: #25302a;
+  --zh-tile-muted: #1b231e;
+  --zh-selected: rgba(91, 191, 116, 0.16);
+  --zh-hover: rgba(226, 245, 232, 0.055);
+
+  --zh-ink: #edf4ef;
+  --zh-ink-secondary: #b7c6bc;
+  --zh-muted: #84968b;
+  --zh-subtle: #5d6e64;
+  --zh-on-accent: #0b1910;
+
+  --zh-border: rgba(214, 242, 223, 0.085);
+  --zh-border-strong: rgba(214, 242, 223, 0.16);
+  --zh-divider: rgba(214, 242, 223, 0.075);
+  --zh-danger: #eb7367;
+  --zh-danger-soft: rgba(235, 115, 103, 0.14);
+  --zh-warning: #eba94e;
+  --zh-warning-soft: rgba(235, 169, 78, 0.14);
+  --zh-info: #85b2ff;
+  --zh-info-soft: rgba(102, 166, 255, 0.14);
+
+  --zh-shadow-xs: 0 2px 8px -2px rgba(0, 0, 0, 0.35);
+  --zh-shadow-card: 0 12px 32px -12px rgba(0, 0, 0, 0.52), 0 2px 8px -2px rgba(0, 0, 0, 0.32);
+  --zh-shadow-card-hover: 0 20px 42px -14px rgba(0, 0, 0, 0.65), 0 4px 14px -2px rgba(0, 0, 0, 0.4);
+  --zh-shadow-pill: 0 6px 16px -4px rgba(0, 0, 0, 0.48);
+  --zh-overlay-shadow: 0 28px 70px -14px rgba(0, 0, 0, 0.72);
+
+  --zh-grad-hero: radial-gradient(circle at 92% 10%, rgba(91, 191, 116, 0.15) 0%, rgba(46, 98, 60, 0.06) 44%, #161d19 78%);
+  --zh-grad-mint: radial-gradient(circle at 90% 88%, rgba(82, 163, 102, 0.20) 0%, rgba(46, 100, 62, 0.10) 48%, #17211b 100%);
+  --zh-grad-lavender: radial-gradient(circle at 12% 94%, rgba(110, 126, 248, 0.18) 0%, rgba(75, 90, 184, 0.10) 46%, #171c26 100%);
+  --zh-grad-cloud: linear-gradient(125deg, #16221b 0%, #171d22 52%, #1a1f2c 100%);
+
+  --zh-heat-0: #1e2722;
+  --zh-heat-1: #23432d;
+  --zh-heat-2: #2f6940;
+  --zh-heat-3: #43935a;
+  --zh-heat-4: #5ec779;
+
+  --zh-tag-green-bg: rgba(91, 191, 116, 0.16);
+  --zh-tag-green-fg: #8be09f;
+  --zh-tag-teal-bg: rgba(78, 196, 182, 0.15);
+  --zh-tag-teal-fg: #7fdcd2;
+  --zh-tag-purple-bg: rgba(154, 138, 255, 0.16);
+  --zh-tag-purple-fg: #beb4ff;
+  --zh-tag-blue-bg: rgba(102, 166, 255, 0.16);
+  --zh-tag-blue-fg: #99c4ff;
+  --zh-tag-amber-bg: rgba(242, 178, 86, 0.16);
+  --zh-tag-amber-fg: #f5c378;
+}

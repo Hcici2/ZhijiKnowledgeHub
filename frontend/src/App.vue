@@ -2,6 +2,11 @@
 <script setup lang="ts">
 
 
+import AppSidebar from './v2/components/AppSidebar.vue'
+import AppTopbar from './v2/components/AppTopbar.vue'
+import ZhIcon from './v2/components/ZhIcon.vue'
+import {useV2, dark, switchTone, switchUI} from './v2/mode'
+import type {NavPage} from './v2/types'
 import FocusControls from "./components/FocusControls.vue"
 import TimerHub from "./components/TimerHub.vue"
 import TimerStats from "./components/TimerStats.vue"
@@ -561,6 +566,34 @@ function categoryChanged() {
   return restartList()
 }
 const activeView = ref<RecordView>('library')
+const drawer = ref(false)
+const v2Panel = ref<NavPage | null>(null)
+const v2Page = computed<NavPage>(() => v2Panel.value ?? ({
+  library:'knowledge',inbox:'knowledge',pinned:'knowledge',recent:'knowledge',web:'bookmarks',
+  attachments:'attachments',tasks:'focus',trash:'trash',settings:'settings'
+} as const)[activeView.value])
+const v2Cards = ref(false)
+function changeInterface(){
+  if(isSyncDraftProtected() || hasUnsavedDrafts() || captureBusy.value || attachmentUploadBusy.value ||
+     taskBatchBusy.value || batchMoveBusy.value || activeTaskRequests.value.size || changingPassword.value){
+    window.alert('请先处理草稿或等待当前操作完成，再切换界面。')
+    return
+  }
+  switchUI()
+}
+function navigateV2(id:NavPage) {
+  if (id==='account' && workspace) {workspace.open();return}
+  const routes:Partial<Record<NavPage, RecordView>> = {knowledge:'library',bookmarks:'web',focus:'tasks',settings:'settings',trash:'trash',attachments:'attachments',account:'settings'}
+  if(id==='account')settingsGroup.value='账户与安全'
+  void openView(routes[id] ?? 'library')
+}
+async function createV2(id:'knowledge'|'reviews'|'focus'){
+  if(id==='focus'){navigateV2('focus');return}
+  if(id==='reviews'){await openView('library',{day:localDateKey()}); if(calendarVisible.value)await openDailyReview();return}
+  if(activeView.value!=='library' || v2Panel.value) await openView('library')
+  if(activeView.value==='library' && !v2Panel.value && editingId.value===null) await openCapture()
+}
+
 const viewDetails = computed(() => views.find(view => view.id === activeView.value) ?? views[1])
 const viewFilters = new Map<RecordView, {
   query: string
@@ -603,6 +636,8 @@ function openView(view: RecordView, noteFilter?: { day: string } | { category: s
   if (taskBatchBusy.value || activeTaskRequests.value.size) return
   if (!detailOpen.value && editingTaskId.value !== null && !window.confirm('待办还有未保存的修改，确定离开吗？')) return
   if (detailOpen.value && !closeActiveReader(false)) return
+  v2Panel.value = null
+  drawer.value=false
   rememberViewFilters()
   editingTaskId.value = null
   resetBatchMove()
@@ -2566,8 +2601,8 @@ const linkDialog = ref<HTMLDialogElement | null>(null)
 const readerHost = ref<HTMLElement | null>(null)
 const detailOpen = ref(false)
 const wideScreen = ref(false)
-const splitReader = computed(() => wideScreen.value && detailOpen.value && writingFocus.value !== 'edit' && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
-const coreSplit = computed(() => wideScreen.value && !calendarVisible.value &&
+const splitReader = computed(() => !(useV2 && (v2Cards.value || v2Panel.value)) && wideScreen.value && detailOpen.value && writingFocus.value !== 'edit' && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
+const coreSplit = computed(() => !(useV2 && (v2Cards.value || v2Panel.value)) && wideScreen.value && !calendarVisible.value &&
   ['library', 'inbox', 'pinned'].includes(activeView.value))
 
 function readingPreference() {
@@ -3360,11 +3395,11 @@ async function importNotes() {
 
 const librarySearchInput = ref<HTMLInputElement | null>(null)
 
-async function focusLibrarySearch(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || event.isComposing ||
+async function focusLibrarySearch(event?: KeyboardEvent) {
+  if ((event && (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || event.isComposing)) ||
       authState.value !== 'ready' || captureDialog.value?.open || linkDialog.value?.open || historyDialog.value?.open) return
-  event.preventDefault()
-  if (activeView.value !== 'library') void openView('library')
+  event?.preventDefault()
+  if (activeView.value !== 'library' || v2Panel.value) void openView('library')
   else if (calendarVisible.value) void changeLibraryMode('list')
   await nextTick()
   librarySearchInput.value?.focus()
@@ -3799,7 +3834,9 @@ onUnmounted(() => {
   <div v-else class="app-shell" :inert="loggingOut" :class="{ 'compact-records': listDensity === 'compact', 'sidebar-collapsed': sidebarCollapsed, 'core-reading': coreSplit }">
 
     <!-- 左侧导航栏 -->
-    <aside id="workspace-navigation" class="sidebar">
+    <AppSidebar v-if="useV2" v-model:mobile="drawer" :collapsed="sidebarCollapsed" :page="v2Page"
+      :name="workspace?.name || '个人账号'" :status="workspace?.status || '本机空间'" @navigate="navigateV2"/>
+    <aside v-else id="workspace-navigation" class="sidebar">
       <div class="brand">
         <img class="brand-logo" :src="bookIcon" alt="" />
         <div>
@@ -3839,7 +3876,10 @@ onUnmounted(() => {
     <!-- 右侧主工作区 -->
     <main class="main-area">
       <div class="workspace-heading"><TimerHub ref="timerHub" :request="recordsRequest" @change="timerChanged" @closed="syncReadingDialog" />
-      <header class="topbar">
+      <AppTopbar v-if="useV2" :page="v2Page" :collapsed="sidebarCollapsed" :dark="dark"
+          @toggle="sidebarCollapsed=!sidebarCollapsed" @menu="drawer=true" @theme="switchTone"
+          @search="focusLibrarySearch()" @create="createV2"/>
+      <header v-else class="topbar">
         <div class="breadcrumb">
           <button type="button" class="note-icon-button sidebar-toggle" :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'"
             aria-controls="workspace-navigation" :aria-expanded="!sidebarCollapsed" @click="sidebarCollapsed = !sidebarCollapsed">
@@ -3874,7 +3914,7 @@ onUnmounted(() => {
         </form>
         <p v-if="authError" class="search-error" role="alert">{{ authError }}</p>
         <section v-if="activeView === 'settings'" class="recent-card settings-page">
-          <h1>设置</h1>
+          <h1>{{ useV2 ? '设置中心' : '设置' }}</h1>
           <nav class="settings-section-nav" aria-label="设置分类">
             <button v-for="label in settingsGroups" :key="label" type="button" :aria-current="settingsGroup === label ? 'page' : undefined" @click="settingsGroup = label">{{ label }}</button>
           </nav><div class="settings-panel">
@@ -3894,7 +3934,8 @@ onUnmounted(() => {
             @open-legacy="openLabSync"
           />
           <section v-if="settingsGroup === '关于知己'" class="settings-section">
-            <h2>关于知己</h2><p>知己 {{ desktopVersion }} · 本地知识工作台</p>
+            <h2>关于知己</h2>
+            <button type="button" @click="changeInterface">{{ useV2 ? '切换到经典界面' : '切换到 UI V2' }}</button><p>知己 {{ desktopVersion }} · 本地知识工作台</p>
             <template v-if="nativeHost"><button type="button" @click="nativeHost.postMessage('updates')">软件更新</button>
             <button type="button" @click="nativeHost.postMessage('quit')">退出知己</button></template>
             <p v-else>请在 Windows 桌面应用中管理软件更新。</p>
@@ -3929,7 +3970,7 @@ onUnmounted(() => {
           </section>
 
           <section class="settings-section" v-show="settingsGroup === '显示与阅读'">
-            <h2>显示与阅读</h2>
+            <h2>显示与阅读</h2><button v-if="useV2" type="button" class="zh-btn-soft" @click="switchTone">{{dark?'使用浅色':'使用深色'}}</button>
             <label class="settings-fields">正文字号<select class="category-filter" v-model.number="readingPreferences.size"><option v-for="size in [14,16,18,20]" :value="size" :key="size">{{ size }} px</option></select></label>
             <label class="settings-fields"><input type="checkbox" v-model="readingPreferences.spacious" />宽松行距</label>
             <label class="settings-fields">
@@ -4027,7 +4068,9 @@ onUnmounted(() => {
           </div>
           </section>
           <section class="settings-section" v-show="settingsGroup === '账户与安全'">
-            <h2>账户与安全</h2><button type="button" v-if="!workspace?.uid" class="search-clear" @click="resetAuthForm(); changingPassword = !changingPassword">{{ changingPassword ? '取消修改密码' : '更改登录密码' }}</button>
+            <h2>账户与安全</h2>
+            <button v-if="workspace" class="search-clear" @click="workspace.open()">{{workspace.uid?'账号与设备':'登录同步账号'}}</button>
+            <button v-if="!workspace?.uid" class="search-clear" @click="authAction('logout')">退出本机登录</button><button type="button" v-if="!workspace?.uid" class="search-clear" @click="resetAuthForm(); changingPassword = !changingPassword">{{ changingPassword ? '取消修改密码' : '更改登录密码' }}</button>
           </section></div>
         </section>
 
@@ -4228,21 +4271,28 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <div v-else class="note-workspace" :class="{ 'is-split': splitReader || coreSplit, 'core-split': coreSplit }"
+        <div v-else class="note-workspace" :class="{ cardsV2:useV2 && v2Cards && v2Page==='knowledge' && !calendarVisible, 'is-split': splitReader || coreSplit, 'core-split': coreSplit }"
           :style="coreSplit ? { '--library-pane-width': libraryPaneWidth + 'px', '--editor-pane-width': editingId !== null && editWindowWidth ? editWindowWidth + 'px' : undefined } : splitReader && editingId !== null && editWindowWidth ? { gridTemplateColumns: 'minmax(336px, 1fr) clamp(350px, ' + editWindowWidth + 'px, calc(100% - 352px))' } : undefined"
           @click.self="splitReader && dismissReader()">
         <section class="recent-card library-card" :class="{ 'library-list-card': !calendarVisible, 'web-directory module-surface': activeView === 'web', 'trash-directory module-surface': activeView === 'trash' }">
+          <nav v-if="useV2 && v2Page==='knowledge'" class="slices" aria-label="知识范围">
+            <button v-for="tab in (['library','inbox','pinned','recent'] as const)" :key="tab" :aria-pressed="activeView===tab&&!calendarVisible" class="zh-filter-chip"
+              @click="activeView==='library' && tab==='library' ? changeLibraryMode('list') : openView(tab)">
+              {{({library:'全部知识',inbox:'收集箱',pinned:'已置顶',recent:'最近 7 天'})[tab]}}</button>
+            <button class="zh-filter-chip" :aria-pressed="calendarVisible" @click="openView('library',{day:localDateKey()})"><ZhIcon name="calendar" :size="15"/>日历</button>
+            <button v-if="!calendarVisible" class="zh-icon-btn" :title="v2Cards?'分栏阅读':'卡片浏览'" @click="v2Cards=!v2Cards"><ZhIcon :name="v2Cards?'list':'grid'" :size="16"/></button>
+          </nav>
           <div class="recent-heading">
             <div class="library-heading">
               <h1>{{ viewDetails.label }}</h1>
               <div v-if="!coreSplit" class="section-description">{{ totalRecords }} 条笔记</div>
             </div>
-            <div v-if="!coreSplit && activeView === 'library'" class="library-segment" aria-label="知识库视图">
+            <div v-if="!useV2 && !coreSplit && activeView === 'library'" class="library-segment" aria-label="知识库视图">
               <button type="button" :aria-pressed="!calendarVisible" @click="changeLibraryMode('list')">列表</button>
               <button type="button" :aria-pressed="calendarVisible" @click="changeLibraryMode('calendar')">日历</button>
             </div>
             <div v-if="activeView !== 'trash'" class="library-actions">
-              <Teleport defer to="#workspace-primary-actions" :disabled="!coreSplit">
+              <Teleport defer to="#workspace-primary-actions" :disabled="useV2 || !coreSplit">
               <details class="export-menu" @keydown.esc.stop="closeMoreMenu">
                 <summary class="search-clear">导出</summary>
                 <form class="export-controls" @submit.prevent="downloadRecords">

@@ -1,0 +1,32 @@
+.v2 .app-shell {display:flex;align-items:stretch;height:100dvh;max-width:none;padding:0;gap:0;background:var(--zh-bg);font-family:var(--zh-font)}
+.v2 .app-shell .main-area{flex:1;display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-width:0;padding:0;margin:0;max-width:none}
+.v2 .main-area .workspace-heading{z-index:30;position:relative;container-type:normal}
+.v2 .app-shell .main-area .workspace-heading .focus-strip{position:static;max-width:none}
+.v2 .main-area .content{overflow:auto;padding:22px clamp(16px,2.8vw,36px) 36px;min-width:0;max-width:1320px;margin:0 auto;width:100%;background:var(--zh-bg)}
+.v2 .main-area .content.split-content,.v2 .app-shell.core-reading .content{max-width:none;padding:0}
+.v2 .app-shell .main-area .recent-card{max-width:none;width:100%;margin:0;background:var(--zh-panel);border:1px solid var(--zh-border);box-shadow:var(--zh-shadow-card);border-radius:var(--zh-radius-lg)}
+.v2 .app-shell .note-workspace.core-split > .library-card {border-radius:0;box-shadow:none;padding:0;display:flex;flex-direction:column}
+.v2 .core-split .library-record-layout{min-height:0;flex:1}
+.v2 .app-shell .main-area .slices{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:12px 12px 4px}
+.v2 .slices button.zh-filter-chip{font-size:12px;padding:6px 9px;min-height:30px;border:none}
+.v2 .slices button[aria-pressed=true]{color:var(--zh-accent-deep);background:var(--zh-selected);font-weight:700}
+.v2 .app-shell .library-card .recent-heading{flex-wrap:wrap;height:auto;gap:8px}
+.v2 .app-shell .library-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.v2 .app-shell .library-heading h1{font-size:18px;white-space:nowrap}
+.v2 .app-shell .core-split .library-card .recent-heading{padding:10px 14px}
+.v2 .main-area .note-workspace{width:100%;max-width:none;margin:0}
+.v2 .main-area .note-workspace.core-split {height:100%;grid-template-columns:var(--library-pane-width) 4px minmax(0,1fr)}
+.v2 .app-shell .cardsV2 .library-scroll-region>div:has(>.record-item){display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));padding:12px}
+.v2 .cardsV2 .library-scroll-region>div>:not(.record-item){grid-column:1/-1}
+.v2 .app-shell .cardsV2 .record-item{align-items:start;border:1px solid var(--zh-border-strong);border-radius:var(--zh-radius-md);padding:16px;min-height:158px;margin:0;box-shadow:var(--zh-shadow-xs)}
+.v2 .cardsV2 .record-icon{display:none}
+.v2 .app-shell .cardsV2 .record-item:hover{background:var(--zh-hover);border-color:var(--zh-accent)}
+.v2 .app-shell :is(.submit-button,.search-submit){background:var(--zh-accent-deep);color:var(--zh-panel);border-color:transparent}
+@media(max-width:960px){
+ .v2 .app-shell>.zh-sidebar:not(.open){visibility:hidden}
+ .v2 .app-shell .main-area{padding:0 0 var(--zh-mobile-bar-height)}
+ .v2 .main-area .content{padding:12px}
+}
+@media(min-width:769px) and (max-width:960px){.v2 .app-shell .main-area{padding:0}}
+.v2 .app-shell .slices button.zh-filter-chip{padding-inline:6px}
+.v2 .core-split .library-index-footer button{display:none}
