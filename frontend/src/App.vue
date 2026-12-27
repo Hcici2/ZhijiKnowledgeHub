@@ -578,6 +578,14 @@ const v2Page = computed<NavPage>(() => v2Panel.value ?? ({
   attachments:'attachments',tasks:'focus',trash:'trash',settings:'settings'
 } as const)[activeView.value])
 const v2Cards = ref(false)
+const cardBrowser = computed(() => useV2 && v2Cards.value && v2Page.value === 'knowledge' && !calendarVisible.value)
+function toggleCardBrowser() {
+  // A split reader becoming narrow would normally promote itself to a blocking dialog.
+  // An explicit view switch should close it through its normal draft guard instead.
+  if (detailOpen.value && !closeActiveReader(false)) return
+  v2Cards.value = !v2Cards.value
+  if (!v2Cards.value) void nextTick(restoreVisibleReading)
+}
 const v2TaskDirty=ref(false)
 function changeInterface(){
   if(isSyncDraftProtected() || hasUnsavedDrafts() || captureBusy.value || attachmentUploadBusy.value ||
@@ -2651,8 +2659,8 @@ const linkDialog = ref<HTMLDialogElement | null>(null)
 const readerHost = ref<HTMLElement | null>(null)
 const detailOpen = ref(false)
 const wideScreen = ref(false)
-const splitReader = computed(() => !(useV2 && (v2Cards.value || v2Panel.value)) && wideScreen.value && detailOpen.value && writingFocus.value !== 'edit' && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
-const coreSplit = computed(() => !(useV2 && (v2Cards.value || v2Panel.value)) && wideScreen.value && !calendarVisible.value &&
+const splitReader = computed(() => !(useV2 && (cardBrowser.value || v2Panel.value)) && wideScreen.value && detailOpen.value && writingFocus.value !== 'edit' && !calendarVisible.value && activeView.value !== 'settings' && activeView.value !== 'tasks' && activeView.value !== 'attachments')
+const coreSplit = computed(() => !(useV2 && (cardBrowser.value || v2Panel.value)) && wideScreen.value && !calendarVisible.value &&
   ['library', 'inbox', 'pinned'].includes(activeView.value))
 
 function readingPreference() {
@@ -4332,7 +4340,7 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <div v-else class="note-workspace" :class="{ cardsV2:useV2 && v2Cards && v2Page==='knowledge' && !calendarVisible, 'is-split': splitReader || coreSplit, 'core-split': coreSplit }"
+        <div v-else class="note-workspace" :class="{ cardsV2:cardBrowser, 'is-split': splitReader || coreSplit, 'core-split': coreSplit }"
           :style="coreSplit ? { '--library-pane-width': libraryPaneWidth + 'px', '--editor-pane-width': editingId !== null && editWindowWidth ? editWindowWidth + 'px' : undefined } : splitReader && editingId !== null && editWindowWidth ? { gridTemplateColumns: 'minmax(336px, 1fr) clamp(350px, ' + editWindowWidth + 'px, calc(100% - 352px))' } : undefined"
           @click.self="splitReader && dismissReader()">
         <section class="recent-card library-card" :class="{ 'library-list-card': !calendarVisible, 'web-directory module-surface': activeView === 'web', 'trash-directory module-surface': activeView === 'trash' }">
@@ -4341,7 +4349,7 @@ onUnmounted(() => {
               @click="activeView==='library' && tab==='library' ? changeLibraryMode('list') : openView(tab)">
               {{({library:'全部知识',inbox:'收集箱',pinned:'已置顶',recent:'最近 7 天'})[tab]}}</button>
             <button class="zh-filter-chip" :aria-pressed="calendarVisible" @click="openView('library',{day:localDateKey()})"><ZhIcon name="calendar" :size="15"/>日历</button>
-            <button v-if="!calendarVisible" class="zh-icon-btn" :title="v2Cards?'分栏阅读':'卡片浏览'" @click="v2Cards=!v2Cards"><ZhIcon :name="v2Cards?'list':'grid'" :size="16"/></button>
+            <button v-if="!calendarVisible" class="zh-icon-btn" :title="v2Cards?'分栏阅读':'卡片浏览'" @click="toggleCardBrowser"><ZhIcon :name="v2Cards?'list':'grid'" :size="16"/></button>
           </nav>
           <div class="recent-heading">
             <div class="library-heading">
